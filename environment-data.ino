@@ -3,7 +3,7 @@
 #include "arduino_secrets.h"
 
 
-int interval = 5000;
+int interval = 15000;
 
 int sensor_val;
 const int DRY_VAL = 2615;
@@ -21,6 +21,7 @@ void setup() {
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
   }
+  Serial.println(WiFi.status());
 
 
 
@@ -42,6 +43,8 @@ void sendPostRequest(String payload) {
     http.begin(url); 
     http.addHeader("Content-Type", "application/json");
     int httpResponseCode = http.POST(payload);
+    Serial.println("ResponseCode");
+    Serial.println(httpResponseCode);
     http.end();
   }
 }
