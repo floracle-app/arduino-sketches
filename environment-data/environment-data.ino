@@ -3,11 +3,11 @@
 #include "arduino_secrets.h"
 
 
-int interval = 15000;
+int interval = 5000;
 
 int sensor_val;
-const int DRY_VAL = 2615;
-const int WET_VAL = 910;
+const int DRY_VAL = 2650;
+const int WET_VAL = 925;
 
 const int SAMPLES = 64;
 
@@ -20,6 +20,7 @@ void setup() {
   WiFi.begin(ssid, password);
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
+    Serial.print("...Connnecting");
   }
   Serial.println(WiFi.status());
 
