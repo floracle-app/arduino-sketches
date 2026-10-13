@@ -2,6 +2,17 @@
 #include "arduino_secrets.h"
 #include "esp_wpa2.h" 
 #include <WiFi.h>
+#include <HTTPClient.h>
+
+int interval = 5000;
+
+int sensor_val;
+const int DRY_VAL = 2590;
+const int WET_VAL = 1630;
+
+const int SAMPLES = 64;
+
+#define SENSOR_IN A0
 
 void setup() {
   Serial.begin(115200);
@@ -21,8 +32,8 @@ void setup() {
   esp_wifi_sta_wpa2_ent_set_password((uint8_t *)password, strlen(password));
   
   // Enable the Enterprise configuration
-  esp_wpa2_config_t config = WPA2_CONFIG_INIT_DEFAULT();
-  esp_wifi_sta_wpa2_ent_enable(&config);
+  //esp_wpa2_config_t config = WPA2_CONFIG_INIT_DEFAULT();
+  esp_wifi_sta_wpa2_ent_enable();
 
   // 3. Initiate connection
   WiFi.begin(ssid);
