@@ -30,7 +30,7 @@ String node_mac_address;
 String serializeSensorData(const SensorData& data) {
   StaticJsonDocument<256> doc;
 
-  doc["deviceId"] = data.sensor_id;
+  doc["SensorId"] = data.sensor_id;
   doc["soilTemperature"] = data.soilTemperature;
   doc["rawMoisture"] = data.ss_capread;
   doc["moisturePercent"] = data.moisture_percent;
