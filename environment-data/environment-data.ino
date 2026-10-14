@@ -58,7 +58,7 @@ void loop() {
   int moisturePercent = map(sensor_val, DRY_VAL, WET_VAL, 0, 100);
   moisturePercent = constrain(moisturePercent, 0, 100);
   char buffer[128];
-  snprintf(buffer, sizeof(buffer), "{\"zoneId\":1,\"sensorId\":1,\"rawValue\":%d, \"convertedValue\":%d}",sensor_val, moisturePercent);
+  snprintf(buffer, sizeof(buffer), "{\"sensorId\":1,\"rawValue\":%d, \"convertedValue\":%d}",sensor_val, moisturePercent);
   sendPostRequest(buffer);
 
   
