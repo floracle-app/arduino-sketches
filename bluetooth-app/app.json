@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "floracle-ble-test",
+    "slug": "floracle-ble-test",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "floracle-ble-test",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "bundleIdentifier": "dev.morigi.floracle.bletest"
+    },
+    "android": {
+      "package": "dev.morigi.floracle.bletest"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": false,
+          "modes": ["central"],
+          "bluetoothAlwaysPermission": "Allow this app to connect to your Floracle sensor over Bluetooth."
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
