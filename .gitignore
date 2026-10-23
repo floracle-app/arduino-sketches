@@ -6,7 +6,8 @@
 ._*
 
 # Custom folder icons
-Icon
+Icon
+
 
 # Volume root files
 .DocumentRevisions-V100
@@ -18,3 +19,5 @@ Icon
 .com.apple.timemachine.donotpresent
 
 arduino_secrets.h
+.env
+!.env.example
