@@ -26,6 +26,8 @@
 #include "esp_wpa2.h"  // enterprise Wi-Fi functions
 #include <HTTPClient.h>
 
+const char* url = "http://192.168.86.187:8080/api/vessels/update";
+
 const char* DEVICE_NAME = "NanoESP32";
 const unsigned long WIFI_TIMEOUT_MS = 20000;  // give up after 20 seconds
 
@@ -119,15 +121,20 @@ void sendPostRequest(const SensorData& data) {
 
 void SesnorReadTask(void* parameter){
   for(;;){
-    SensorData current_data;
-    current_data.sensor_id = node_mac_address;
-    current_data.ss_capread = readSmooth(1);
-    sensors.requestTemperatures();
-    current_data.soil_temperature = sensors.getTempCByIndex(0);
-    current_data.moisture_percent = map(current_data.ss_capread, DRY_VAL, WET_VAL, 0, 100);
-    current_data.moisture_percent = constrain(current_data.moisture_percent, 0, 100);
-    sendPostRequest(current_data);
-    Serial.printf("Task1 Stack Free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
+    if (WiFi.status() == WL_CONNECTED) {
+      SensorData current_data;
+      current_data.sensor_id = node_mac_address;
+      current_data.ss_capread = readSmooth(1);
+      sensors.requestTemperatures();
+      current_data.soil_temperature = sensors.getTempCByIndex(0);
+      current_data.moisture_percent = map(current_data.ss_capread, DRY_VAL, WET_VAL, 0, 100);
+      current_data.moisture_percent = constrain(current_data.moisture_percent, 0, 100);
+      sendPostRequest(current_data);
+      Serial.printf("Task1 Stack Free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
+      
+    }else{
+      Serial.println("Task waiting for Wi-Fi connection...");
+    }
     vTaskDelay(5000 / portTICK_PERIOD_MS);
   }
 }
@@ -250,7 +257,7 @@ void setup() {
   xTaskCreatePinnedToCore(
     SesnorReadTask,
     "SesnorReadTask",
-    10000,
+    20480,
     NULL,
     1,
     &SensorReadTaskHandle ,

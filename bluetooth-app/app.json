@@ -7,10 +7,18 @@
     "scheme": "floracle-ble-test",
     "userInterfaceStyle": "dark",
     "ios": {
-      "bundleIdentifier": "dev.morigi.floracle.bletest"
+      "bundleIdentifier": "dev.morigi.floracle.bletest",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
-      "package": "dev.morigi.floracle.bletest"
+      "package": "dev.morigi.floracle.bletest",
+      "permissions": [
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_CONNECT"
+      ]
     },
     "plugins": [
       "expo-router",
@@ -18,13 +26,21 @@
         "react-native-ble-plx",
         {
           "isBackgroundEnabled": false,
-          "modes": ["central"],
+          "modes": [
+            "central"
+          ],
           "bluetoothAlwaysPermission": "Allow this app to connect to your Floracle sensor over Bluetooth."
         }
       ]
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "5ce17f9b-14ef-48bb-ac4a-ce002288e0a9"
+      }
     }
   }
 }
