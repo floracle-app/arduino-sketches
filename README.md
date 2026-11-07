@@ -65,7 +65,9 @@ These use the same service and characteristics as above, plus three more. They a
 | DEVICE_ID | `6f1a0007-...` | board to app | MAC address, the same value sent as `sensorId` |
 | DEVICE_TYPE | `6f1a0008-...` | board to app | `vessel` or `zone` |
 | API_URL | `6f1a0009-...` | both | Backend base URL, e.g. `http://192.168.1.20:8080`. Must start with `http://` or `https://`; a trailing slash is removed. Read it back to confirm what the board accepted |
+| INTERVAL | `6f1a000a-...` | both | Seconds between readings as text, `5` to `3600` (default `5`). Out-of-range or non-numeric values are ignored. Read it back to confirm. Saved to flash, and erased by command `3` |
 
+- The wait between readings is checked every second, so a new INTERVAL takes effect within about a second. The actual period is the interval plus the time a reading takes (about a second for the vessel sketch).
 - The board POSTs to the base URL plus `/api/vessels/update` (vessel) or `/api/zones/update` (zone).
 - Wi-Fi settings are saved only after a successful connection. The URL is saved when written. The board rejoins Wi-Fi on boot and, if that fails, retries every 30 seconds.
 - Scan by service UUID and tell the types apart by the advertised name prefix (`Floracle-Vessel-` or `Floracle-Zone-`).

@@ -22,6 +22,7 @@
 //   DEVICE_ID  ...0007  board -> app  MAC address, same value sent as "sensorId" in readings
 //   DEVICE_TYPE...0008  board -> app  always "zone" for this sketch
 //   API_URL    ...0009  both ways     backend base URL, e.g. http://192.168.1.20:8080
+//   INTERVAL   ...000a  both ways     seconds between readings, 5 to 3600 (default 5)
 //
 // If USER is empty the board uses normal home Wi-Fi (WPA2-Personal).
 // If USER is set it uses WPA2-Enterprise (PEAP + MsCHAPv2).
@@ -40,6 +41,11 @@ const char* DEVICE_TYPE = "zone";
 const char* READINGS_PATH = "/api/zones/update";  // appended to the backend URL
 const unsigned long WIFI_TIMEOUT_MS = 20000;      // give up after 20 seconds
 const unsigned long RETRY_AFTER_MS = 30000;       // pause before retrying saved Wi-Fi
+
+// How often a reading is sent, in seconds. The app can change it over BLE.
+const uint32_t DEFAULT_INTERVAL_S = 5;
+const uint32_t MIN_INTERVAL_S = 5;
+const uint32_t MAX_INTERVAL_S = 3600;
 
 // Values the app can write to COMMAND.
 const uint8_t CMD_CONNECT = 1;
@@ -60,6 +66,8 @@ BLEStringCharacteristic deviceIdChar("6f1a0007-5d0c-4c1e-9a52-3c6f1b7a0001", BLE
 BLEStringCharacteristic deviceTypeChar("6f1a0008-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead, 8);
 // Readable so the app can confirm the URL the board accepted.
 BLEStringCharacteristic apiUrlChar("6f1a0009-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 96);
+// Seconds between readings, as text. Readable so the app can show the current value.
+BLEStringCharacteristic intervalChar("6f1a000a-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 5);
 
 // Settings kept in flash (namespace "floracle").
 Preferences prefs;
@@ -73,6 +81,9 @@ String username;
 // through getApiUrl()/setApiUrl().
 String apiBaseUrl;
 SemaphoreHandle_t apiUrlMutex;
+
+// Seconds between readings. Read by the sensor task and written from loop().
+volatile uint32_t sendIntervalS = DEFAULT_INTERVAL_S;
 
 // Advertised name. Kept global because the BLE library stores the pointer.
 String deviceName;
@@ -177,7 +188,10 @@ void SensorReadTask(void* parameter){
       current_data.lux = veml.readLux();
       sendPostRequest(baseUrl + READINGS_PATH, current_data);
     }
-    vTaskDelay(5000 / portTICK_PERIOD_MS);
+    // Wait out the interval one second at a time, so a new interval applies quickly.
+    for (uint32_t waited = 0; waited < sendIntervalS; waited++) {
+      vTaskDelay(1000 / portTICK_PERIOD_MS);
+    }
   }
 }
 
@@ -289,6 +303,8 @@ void forgetAll() {
   username = "";
   setApiUrl("");
   apiUrlChar.writeValue("");
+  sendIntervalS = DEFAULT_INTERVAL_S;
+  intervalChar.writeValue(String(sendIntervalS));
   connecting = false;
   usingSavedWifi = false;
   retryAt = 0;
@@ -318,6 +334,7 @@ void setup() {
   password = prefs.getString("pass", "");
   username = prefs.getString("user", "");
   setApiUrl(normalizeApiUrl(prefs.getString("api", "")));
+  sendIntervalS = constrain(prefs.getUInt("interval", DEFAULT_INTERVAL_S), MIN_INTERVAL_S, MAX_INTERVAL_S);
 
   WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
 
@@ -335,6 +352,7 @@ void setup() {
   wifiService.addCharacteristic(deviceIdChar);
   wifiService.addCharacteristic(deviceTypeChar);
   wifiService.addCharacteristic(apiUrlChar);
+  wifiService.addCharacteristic(intervalChar);
   BLE.addService(wifiService);
 
   // Advertising the service lets the app find this board by scanning for it.
@@ -345,6 +363,7 @@ void setup() {
   deviceIdChar.writeValue(node_mac_address);
   deviceTypeChar.writeValue(DEVICE_TYPE);
   apiUrlChar.writeValue(getApiUrl());
+  intervalChar.writeValue(String(sendIntervalS));
   statusChar.writeValue("idle");
   BLE.advertise();
   Serial.println("Advertising as " + deviceName + ", sensorId " + node_mac_address);
@@ -391,6 +410,18 @@ void loop() {
     }
     // Echo what the board is actually using so the app can confirm it.
     apiUrlChar.writeValue(getApiUrl());
+  }
+
+  if (intervalChar.written()) {
+    long value = intervalChar.value().toInt();  // 0 when the text is not a number
+    if (value >= (long)MIN_INTERVAL_S && value <= (long)MAX_INTERVAL_S) {
+      sendIntervalS = value;
+      prefs.putUInt("interval", sendIntervalS);
+    } else {
+      Serial.println("Ignored send interval: must be " + String(MIN_INTERVAL_S) + " to " + String(MAX_INTERVAL_S) + " seconds");
+    }
+    // Echo what the board is actually using so the app can confirm it.
+    intervalChar.writeValue(String(sendIntervalS));
   }
 
   if (commandChar.written()) {
