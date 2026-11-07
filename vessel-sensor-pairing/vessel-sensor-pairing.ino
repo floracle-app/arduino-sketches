@@ -100,7 +100,9 @@ struct SensorData{
 
 TaskHandle_t SensorReadTaskHandle = NULL;
 
-OneWire oneWire(4);
+// DS18B20 data wire, on the pin labelled D4. A bare 4 can mean a different pin depending on
+// Tools > Pin Numbering, so the board label is used instead.
+OneWire oneWire(D4);
 DallasTemperature sensors(&oneWire);
 String node_mac_address;
 
@@ -183,6 +185,9 @@ void SesnorReadTask(void* parameter){
       current_data.soil_temperature = sensors.getTempCByIndex(0);
       current_data.moisture_percent = map(current_data.ss_capread, DRY_VAL, WET_VAL, 0, 100);
       current_data.moisture_percent = constrain(current_data.moisture_percent, 0, 100);
+      Serial.printf("Soil: raw %u, %d%%, temperature %.1f C%s\n", current_data.ss_capread,
+                    current_data.moisture_percent, current_data.soil_temperature,
+                    current_data.soil_temperature == DEVICE_DISCONNECTED_C ? " (DS18B20 not found)" : "");
       sendPostRequest(baseUrl + READINGS_PATH, current_data);
       Serial.printf("Task1 Stack Free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
     }
