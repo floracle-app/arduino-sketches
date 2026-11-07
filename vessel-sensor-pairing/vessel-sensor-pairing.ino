@@ -36,6 +36,17 @@
 #include <HTTPClient.h>
 
 const char* DEVICE_TYPE = "vessel";
+// Pins. Wire the sensors to these.
+//
+// Prefer board labels (A0, D4) over bare numbers. A label means the same physical pin in
+// either Tools > Pin Numbering mode, but a bare number can mean a different pin in each.
+//
+//   SOIL_PIN     soil moisture sensor, analog output (pin labelled A0).
+//   ONEWIRE_PIN  DS18B20 soil temperature sensor, data wire (pin labelled D4). It also needs
+//                a 4.7 kOhm resistor between the data wire and 3V3.
+const int SOIL_PIN = A0;
+const int ONEWIRE_PIN = D4;
+
 const char* READINGS_PATH = "/api/vessels/update";  // appended to the backend URL
 const unsigned long WIFI_TIMEOUT_MS = 20000;        // give up after 20 seconds
 const unsigned long RETRY_AFTER_MS = 30000;         // pause before retrying saved Wi-Fi
@@ -100,9 +111,7 @@ struct SensorData{
 
 TaskHandle_t SensorReadTaskHandle = NULL;
 
-// DS18B20 data wire, on the pin labelled D4. A bare 4 can mean a different pin depending on
-// Tools > Pin Numbering, so the board label is used instead.
-OneWire oneWire(D4);
+OneWire oneWire(ONEWIRE_PIN);
 DallasTemperature sensors(&oneWire);
 String node_mac_address;
 
@@ -180,7 +189,7 @@ void SesnorReadTask(void* parameter){
     } else {
       SensorData current_data;
       current_data.sensor_id = node_mac_address;
-      current_data.ss_capread = readSmooth(1);
+      current_data.ss_capread = readSmooth(SOIL_PIN);
       sensors.requestTemperatures();
       current_data.soil_temperature = sensors.getTempCByIndex(0);
       current_data.moisture_percent = map(current_data.ss_capread, DRY_VAL, WET_VAL, 0, 100);

@@ -69,7 +69,7 @@ These use the same service and characteristics as above, plus three more. They a
 - The board POSTs to the base URL plus `/api/vessels/update` (vessel) or `/api/zones/update` (zone).
 - Wi-Fi settings are saved only after a successful connection. The URL is saved when written. The board rejoins Wi-Fi on boot and, if that fails, retries every 30 seconds.
 - Scan by service UUID and tell the types apart by the advertised name prefix (`Floracle-Vessel-` or `Floracle-Zone-`).
-- These sketches need no `arduino_secrets.h`. They are written for the Nano ESP32 (`arduino:esp32:nano_nora`) like `bluetooth/`, but have not been compiled or flashed yet. The vessel sketch reads soil moisture on analog pin 1 and a DS18B20 on pin 4; the zone sketch reads an AHT10/AHT20 and a VEML7700 over I2C.
+- These sketches need no `arduino_secrets.h`. They are written for the Nano ESP32 (`arduino:esp32:nano_nora`) like `bluetooth/`. The vessel sketch's pins are defined at the top of the file (`SOIL_PIN` for the analog moisture sensor, `ONEWIRE_PIN` = `D4` for the DS18B20); the zone sketch reads an AHT10/AHT20 and a VEML7700 over I2C.
 - `esp_read_mac` gives the sensor ID without starting Wi-Fi.
 
 ### Test app
