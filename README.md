@@ -10,6 +10,8 @@ ESP32 sketches that read soil and ambient sensors and POST readings to the Flora
 | `moisture-temp/` | Soil node: Adafruit seesaw I2C moisture + DS18B20 temperature (standard ESP32 DevKit pins) |
 | `moisture-temp-seesaw/` | Soil node variant: seesaw sensor only, no DS18B20 |
 | `zone-data/` | Ambient node: AHT10/AHT20 temperature and humidity + VEML7700 light (lux) |
+| `vessel-sensor-pairing/` | Soil node with BLE Wi-Fi setup built in (advertises as `Floracle-Vessel-XXXX`). Settings persist in flash |
+| `zone-sensor-pairing/` | Ambient node with BLE Wi-Fi setup built in (advertises as `Floracle-Zone-XXXX`). Settings persist in flash |
 | `bluetooth/` | Arduino Nano ESP32 sketch that receives Wi-Fi credentials over BLE |
 | `bluetooth-app/` | Expo (React Native) test app that sends Wi-Fi credentials to the `bluetooth/` sketch |
 | `sensor-setup/`, `farmindale-login-test/` | WPA2-Enterprise (school Wi-Fi) connection tests |
@@ -51,7 +53,26 @@ Ambient node (`zone-data`):
 
 Keep the UUIDs in `bluetooth.ino` and `bluetooth-app/src/ble.ts` in sync.
 
-Not done yet: the board does not send readings after joining Wi-Fi, and it does not expose its MAC address over BLE. The WPA2-Enterprise path is untested on a real school network.
+The WPA2-Enterprise path is untested on a real school network.
+
+### Pairing sketches (`vessel-sensor-pairing/`, `zone-sensor-pairing/`)
+
+These use the same service and characteristics as above, plus three more. They also read their sensors and POST readings once Wi-Fi and the backend URL are set.
+
+| Characteristic | UUID | Direction | Value |
+|---|---|---|---|
+| COMMAND | `6f1a0004-...` | app to board | `1` connect, `2` disconnect, `3` forget saved Wi-Fi and URL |
+| DEVICE_ID | `6f1a0007-...` | board to app | MAC address, the same value sent as `sensorId` |
+| DEVICE_TYPE | `6f1a0008-...` | board to app | `vessel` or `zone` |
+| API_URL | `6f1a0009-...` | both | Backend base URL, e.g. `http://192.168.1.20:8080`. Must start with `http://` or `https://`; a trailing slash is removed. Read it back to confirm what the board accepted |
+| INTERVAL | `6f1a000a-...` | both | Seconds between readings as text, `5` to `3600` (default `5`). Out-of-range or non-numeric values are ignored. Read it back to confirm. Saved to flash, and erased by command `3` |
+
+- The wait between readings is checked every second, so a new INTERVAL takes effect within about a second. The actual period is the interval plus the time a reading takes (about a second for the vessel sketch).
+- The board POSTs to the base URL plus `/api/vessels/update` (vessel) or `/api/zones/update` (zone).
+- Wi-Fi settings are saved only after a successful connection. The URL is saved when written. The board rejoins Wi-Fi on boot and, if that fails, retries every 30 seconds.
+- Scan by service UUID and tell the types apart by the advertised name prefix (`Floracle-Vessel-` or `Floracle-Zone-`).
+- These sketches need no `arduino_secrets.h`. They are written for the Nano ESP32 (`arduino:esp32:nano_nora`) like `bluetooth/`. The vessel sketch's pins are defined at the top of the file (`SOIL_PIN` for the analog moisture sensor, `ONEWIRE_PIN` = `D4` for the DS18B20); the zone sketch reads an AHT10/AHT20 and a VEML7700 over I2C.
+- `esp_read_mac` gives the sensor ID without starting Wi-Fi.
 
 ### Test app
 

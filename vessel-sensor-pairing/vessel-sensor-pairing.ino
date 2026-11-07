@@ -1,19 +1,27 @@
-// Wi-Fi setup over Bluetooth (BLE).
+// Vessel (soil) sensor: Wi-Fi setup over Bluetooth (BLE) plus soil readings.
 //
 // How it works:
-//   1. The board advertises itself over BLE.
-//   2. The phone app connects and writes the Wi-Fi name, password and (optionally)
-//      a username into "characteristics", which act like named mailboxes.
+//   1. The board advertises itself over BLE as "Floracle-Vessel-XXXX" (XXXX = last
+//      4 hex digits of its MAC address).
+//   2. The phone app connects, reads the board's ID, and writes the Wi-Fi name,
+//      password, (optionally) a username, and the backend URL into "characteristics",
+//      which act like named mailboxes.
 //   3. The app writes a "connect" command into the command mailbox.
 //   4. The board joins Wi-Fi and reports progress through the status mailbox,
 //      which notifies the app each time it changes.
+//   5. Wi-Fi settings and the backend URL are saved to flash, so the board
+//      reconnects after a reboot without the app.
 //
-// Mailboxes (keep UUIDs in sync with bluetooth-app/src/ble.ts):
-//   SSID     ...0002  app -> board  Wi-Fi network name
-//   PASS     ...0003  app -> board  Wi-Fi password
-//   USER     ...0006  app -> board  username, only for school/work (enterprise) Wi-Fi
-//   COMMAND  ...0004  app -> board  1 = connect, 2 = disconnect
-//   STATUS   ...0005  board -> app  "idle", "connecting", "connected <ip>" or "failed"
+// Mailboxes (keep UUIDs in sync with the app's src/ble.ts):
+//   SSID       ...0002  app -> board  Wi-Fi network name
+//   PASS       ...0003  app -> board  Wi-Fi password
+//   COMMAND    ...0004  app -> board  1 = connect, 2 = disconnect, 3 = forget everything
+//   STATUS     ...0005  board -> app  "idle", "connecting", "connected <ip>" or "failed: ..."
+//   USER       ...0006  app -> board  username, only for school/work (enterprise) Wi-Fi
+//   DEVICE_ID  ...0007  board -> app  MAC address, same value sent as "sensorId" in readings
+//   DEVICE_TYPE...0008  board -> app  always "vessel" for this sketch
+//   API_URL    ...0009  both ways     backend base URL, e.g. http://192.168.1.20:8080
+//   INTERVAL   ...000a  both ways     seconds between readings, 5 to 3600 (default 5)
 //
 // If USER is empty the board uses normal home Wi-Fi (WPA2-Personal).
 // If USER is set it uses WPA2-Enterprise (PEAP + MsCHAPv2).
@@ -22,18 +30,37 @@
 #include <OneWire.h>
 #include <DallasTemperature.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include <WiFi.h>
-#include "esp_wpa2.h"  // enterprise Wi-Fi functions
+#include <esp_system.h>  // esp_read_mac
+#include "esp_wpa2.h"    // enterprise Wi-Fi functions
 #include <HTTPClient.h>
 
-const char* url = "http://192.168.86.187:8080/api/vessels/update";
+// Pins. Wire the sensors to these.
+//
+// Prefer board labels (A0, D4) over bare numbers. A label means the same physical pin in
+// either Tools > Pin Numbering mode, but a bare number can mean a different pin in each.
+//
+//   SOIL_PIN     soil moisture sensor, analog output (pin labelled A0).
+//   ONEWIRE_PIN  DS18B20 soil temperature sensor, data wire (pin labelled D4). It also needs
+//                a 4.7 kOhm resistor between the data wire and 3V3.
+const int SOIL_PIN = A0;
+const int ONEWIRE_PIN = D4;
 
-const char* DEVICE_NAME = "NanoESP32";
-const unsigned long WIFI_TIMEOUT_MS = 20000;  // give up after 20 seconds
+const char* DEVICE_TYPE = "vessel";
+const char* READINGS_PATH = "/api/vessels/update";  // appended to the backend URL
+const unsigned long WIFI_TIMEOUT_MS = 20000;        // give up after 20 seconds
+const unsigned long RETRY_AFTER_MS = 30000;         // pause before retrying saved Wi-Fi
+
+// How often a reading is sent, in seconds. The app can change it over BLE.
+const uint32_t DEFAULT_INTERVAL_S = 5;
+const uint32_t MIN_INTERVAL_S = 5;
+const uint32_t MAX_INTERVAL_S = 3600;
 
 // Values the app can write to COMMAND.
 const uint8_t CMD_CONNECT = 1;
 const uint8_t CMD_DISCONNECT = 2;
+const uint8_t CMD_FORGET = 3;
 
 // The service is the group that holds all the mailboxes. The last number in each
 // UUID is what tells them apart. The number at the end of each line is the
@@ -45,15 +72,39 @@ BLEStringCharacteristic userChar("6f1a0006-5d0c-4c1e-9a52-3c6f1b7a0001", BLEWrit
 BLEByteCharacteristic commandChar("6f1a0004-5d0c-4c1e-9a52-3c6f1b7a0001", BLEWrite);
 // BLENotify means the app is told immediately whenever this value changes.
 BLEStringCharacteristic statusChar("6f1a0005-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLENotify, 40);
+BLEStringCharacteristic deviceIdChar("6f1a0007-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead, 17);
+BLEStringCharacteristic deviceTypeChar("6f1a0008-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead, 8);
+// Readable so the app can confirm the URL the board accepted.
+BLEStringCharacteristic apiUrlChar("6f1a0009-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 96);
+// Seconds between readings, as text. Readable so the app can show the current value.
+BLEStringCharacteristic intervalChar("6f1a000a-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 5);
+
+// Settings kept in flash (namespace "floracle").
+Preferences prefs;
 
 // Latest values received from the app.
 String ssid;
 String password;
 String username;
 
+// Backend base URL. Read by the sensor task and written from loop(), so access goes
+// through getApiUrl()/setApiUrl().
+String apiBaseUrl;
+SemaphoreHandle_t apiUrlMutex;
+
+// Seconds between readings. Read by the sensor task and written from loop().
+volatile uint32_t sendIntervalS = DEFAULT_INTERVAL_S;
+
+// Advertised name. Kept global because the BLE library stores the pointer.
+String deviceName;
+
 // True while we are waiting for Wi-Fi to connect.
 bool connecting = false;
 unsigned long connectStartedAt = 0;
+// True when the current attempt uses settings loaded from flash, not typed in the app.
+bool usingSavedWifi = false;
+// When to retry saved Wi-Fi after a failed attempt (0 = no retry scheduled).
+unsigned long retryAt = 0;
 // Why the Wi-Fi stack last gave up on a connection attempt (0 = no reason yet).
 // Set by onWifiDisconnected(), which runs whenever Wi-Fi reports a disconnect.
 volatile uint8_t lastDisconnectReason = 0;
@@ -70,9 +121,8 @@ struct SensorData{
 };
 
 TaskHandle_t SensorReadTaskHandle = NULL;
-int interval = 5000;
 
-OneWire oneWire(4);
+OneWire oneWire(ONEWIRE_PIN);
 DallasTemperature sensors(&oneWire);
 String node_mac_address;
 
@@ -89,11 +139,32 @@ int readSmooth( int pin){
   return sum / SAMPLES;
 }
 
+String getApiUrl() {
+  xSemaphoreTake(apiUrlMutex, portMAX_DELAY);
+  String copy = apiBaseUrl;
+  xSemaphoreGive(apiUrlMutex);
+  return copy;
+}
+
+void setApiUrl(const String& value) {
+  xSemaphoreTake(apiUrlMutex, portMAX_DELAY);
+  apiBaseUrl = value;
+  xSemaphoreGive(apiUrlMutex);
+}
+
+// Trims spaces and a trailing slash. Returns "" if the value is not an http(s) URL.
+String normalizeApiUrl(String value) {
+  value.trim();
+  while (value.endsWith("/")) value.remove(value.length() - 1);
+  if (!value.startsWith("http://") && !value.startsWith("https://")) return "";
+  return value;
+}
+
 String serializeSensorData(const SensorData& data) {
   JsonDocument doc;
 
   doc["sensorId"] = data.sensor_id;
-  doc["soilTemperature"] = data.soil_temperature; // Fixed spelling if needed
+  doc["soilTemperature"] = data.soil_temperature;
   doc["rawMoisture"] = data.ss_capread;
   doc["moisturePercent"] = data.moisture_percent;
   String requestBody;
@@ -101,11 +172,11 @@ String serializeSensorData(const SensorData& data) {
   return requestBody;
 }
 
-void sendPostRequest(const SensorData& data) {
+void sendPostRequest(const String& target, const SensorData& data) {
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(5000);
-  if (http.begin(client, url)) {
+  if (http.begin(client, target)) {
     http.addHeader("Content-Type", "application/json");
     String payload = serializeSensorData(data);
     int httpResponseCode = http.POST(payload);
@@ -121,22 +192,41 @@ void sendPostRequest(const SensorData& data) {
 
 void SesnorReadTask(void* parameter){
   for(;;){
-    if (WiFi.status() == WL_CONNECTED) {
+    String baseUrl = getApiUrl();
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("Task waiting for Wi-Fi connection...");
+    } else if (baseUrl.length() == 0) {
+      Serial.println("Task waiting for backend URL...");
+    } else {
       SensorData current_data;
       current_data.sensor_id = node_mac_address;
-      current_data.ss_capread = readSmooth(1);
+      current_data.ss_capread = readSmooth(SOIL_PIN);
       sensors.requestTemperatures();
       current_data.soil_temperature = sensors.getTempCByIndex(0);
       current_data.moisture_percent = map(current_data.ss_capread, DRY_VAL, WET_VAL, 0, 100);
       current_data.moisture_percent = constrain(current_data.moisture_percent, 0, 100);
-      sendPostRequest(current_data);
+      Serial.printf("Soil: raw %u, %d%%, temperature %.1f C%s\n", current_data.ss_capread,
+                    current_data.moisture_percent, current_data.soil_temperature,
+                    current_data.soil_temperature == DEVICE_DISCONNECTED_C ? " (DS18B20 not found)" : "");
+      sendPostRequest(baseUrl + READINGS_PATH, current_data);
       Serial.printf("Task1 Stack Free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
-      
-    }else{
-      Serial.println("Task waiting for Wi-Fi connection...");
     }
-    vTaskDelay(5000 / portTICK_PERIOD_MS);
+    // Wait out the interval one second at a time, so a new interval applies quickly.
+    for (uint32_t waited = 0; waited < sendIntervalS; waited++) {
+      vTaskDelay(1000 / portTICK_PERIOD_MS);
+    }
   }
+}
+
+// Reads the Wi-Fi station MAC straight from the chip, so it is correct before Wi-Fi
+// starts. Same "AA:BB:CC:DD:EE:FF" format as WiFi.macAddress().
+String readMacAddress() {
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  char buf[18];
+  snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  return String(buf);
 }
 
 void onWifiDisconnected(arduino_event_id_t event, arduino_event_info_t info) {
@@ -195,23 +285,54 @@ void startWifi() {
                  "), password length " + String(password.length()));
 
   connecting = true;
+  retryAt = 0;
   lastDisconnectReason = 0;
   connectStartedAt = millis();
   setStatus("connecting");
 }
 
+// Saves the Wi-Fi settings that just worked.
+void saveWifi() {
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", password);
+  prefs.putString("user", username);
+}
+
 // Called every loop. Reports success, or failure after the timeout.
 void checkWifi() {
-  if (!connecting) return;
-
-  if (WiFi.status() == WL_CONNECTED) {
-    connecting = false;
-    setStatus("connected " + WiFi.localIP().toString());
-  } else if (millis() - connectStartedAt > WIFI_TIMEOUT_MS) {
-    connecting = false;
-    WiFi.disconnect();
-    setStatus(failureMessage());
+  if (connecting) {
+    if (WiFi.status() == WL_CONNECTED) {
+      connecting = false;
+      if (!usingSavedWifi) saveWifi();  // settings from flash are already saved
+      usingSavedWifi = true;
+      setStatus("connected " + WiFi.localIP().toString());
+    } else if (millis() - connectStartedAt > WIFI_TIMEOUT_MS) {
+      connecting = false;
+      WiFi.disconnect();
+      setStatus(failureMessage());
+      // Settings from flash may fail only because the router is still starting up.
+      if (usingSavedWifi) retryAt = millis() + RETRY_AFTER_MS;
+    }
+  } else if (retryAt != 0 && millis() >= retryAt) {
+    startWifi();
   }
+}
+
+// Wipes everything saved in flash and goes back to the unpaired state.
+void forgetAll() {
+  prefs.clear();
+  ssid = "";
+  password = "";
+  username = "";
+  setApiUrl("");
+  apiUrlChar.writeValue("");
+  sendIntervalS = DEFAULT_INTERVAL_S;
+  intervalChar.writeValue(String(sendIntervalS));
+  connecting = false;
+  usingSavedWifi = false;
+  retryAt = 0;
+  WiFi.disconnect(true);
+  setStatus("idle");
 }
 
 // When the phone disconnects, start advertising again so it can reconnect.
@@ -226,6 +347,18 @@ void setup() {
   unsigned long start = millis();
   while (!Serial && millis() - start < 3000);
 
+  apiUrlMutex = xSemaphoreCreateMutex();
+  node_mac_address = readMacAddress();
+  // "AA:BB:CC:DD:EE:FF" -> "EEFF"
+  deviceName = "Floracle-Vessel-" + node_mac_address.substring(12, 14) + node_mac_address.substring(15, 17);
+
+  prefs.begin("floracle", false);
+  ssid = prefs.getString("ssid", "");
+  password = prefs.getString("pass", "");
+  username = prefs.getString("user", "");
+  setApiUrl(normalizeApiUrl(prefs.getString("api", "")));
+  sendIntervalS = constrain(prefs.getUInt("interval", DEFAULT_INTERVAL_S), MIN_INTERVAL_S, MAX_INTERVAL_S);
+
   WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
 
   if (!BLE.begin()) {
@@ -239,20 +372,26 @@ void setup() {
   wifiService.addCharacteristic(userChar);
   wifiService.addCharacteristic(commandChar);
   wifiService.addCharacteristic(statusChar);
+  wifiService.addCharacteristic(deviceIdChar);
+  wifiService.addCharacteristic(deviceTypeChar);
+  wifiService.addCharacteristic(apiUrlChar);
+  wifiService.addCharacteristic(intervalChar);
   BLE.addService(wifiService);
 
   // Advertising the service lets the app find this board by scanning for it.
-  BLE.setLocalName(DEVICE_NAME);
+  BLE.setLocalName(deviceName.c_str());
   BLE.setAdvertisedService(wifiService);
   BLE.setEventHandler(BLEDisconnected, onBleDisconnected);
 
+  deviceIdChar.writeValue(node_mac_address);
+  deviceTypeChar.writeValue(DEVICE_TYPE);
+  apiUrlChar.writeValue(getApiUrl());
+  intervalChar.writeValue(String(sendIntervalS));
   statusChar.writeValue("idle");
   BLE.advertise();
-  Serial.println("Advertising as " + String(DEVICE_NAME));
+  Serial.println("Advertising as " + deviceName + ", sensorId " + node_mac_address);
 
   sensors.begin();
-
-  node_mac_address = WiFi.macAddress();
 
   xTaskCreatePinnedToCore(
     SesnorReadTask,
@@ -264,7 +403,11 @@ void setup() {
     1
   );
 
-
+  // Rejoin the saved network without waiting for the app.
+  if (ssid.length() > 0) {
+    usingSavedWifi = true;
+    startWifi();
+  }
 }
 
 void loop() {
@@ -275,14 +418,42 @@ void loop() {
   if (passChar.written()) password = passChar.value();
   if (userChar.written()) username = userChar.value();
 
+  if (apiUrlChar.written()) {
+    String value = normalizeApiUrl(apiUrlChar.value());
+    if (value.length() > 0) {
+      setApiUrl(value);
+      prefs.putString("api", value);
+    } else {
+      Serial.println("Ignored backend URL: must start with http:// or https://");
+    }
+    // Echo what the board is actually using so the app can confirm it.
+    apiUrlChar.writeValue(getApiUrl());
+  }
+
+  if (intervalChar.written()) {
+    long value = intervalChar.value().toInt();  // 0 when the text is not a number
+    if (value >= (long)MIN_INTERVAL_S && value <= (long)MAX_INTERVAL_S) {
+      sendIntervalS = value;
+      prefs.putUInt("interval", sendIntervalS);
+    } else {
+      Serial.println("Ignored send interval: must be " + String(MIN_INTERVAL_S) + " to " + String(MAX_INTERVAL_S) + " seconds");
+    }
+    // Echo what the board is actually using so the app can confirm it.
+    intervalChar.writeValue(String(sendIntervalS));
+  }
+
   if (commandChar.written()) {
     uint8_t command = commandChar.value();
     if (command == CMD_CONNECT) {
+      usingSavedWifi = false;  // typed in the app, so do not retry it automatically
       startWifi();
     } else if (command == CMD_DISCONNECT) {
       connecting = false;
+      retryAt = 0;
       WiFi.disconnect();
       setStatus("idle");
+    } else if (command == CMD_FORGET) {
+      forgetAll();
     }
   }
 

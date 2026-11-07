@@ -1,0 +1,444 @@
+// Zone (ambient) sensor: Wi-Fi setup over Bluetooth (BLE) plus temperature,
+// humidity and light readings.
+//
+// How it works:
+//   1. The board advertises itself over BLE as "Floracle-Zone-XXXX" (XXXX = last
+//      4 hex digits of its MAC address).
+//   2. The phone app connects, reads the board's ID, and writes the Wi-Fi name,
+//      password, (optionally) a username, and the backend URL into "characteristics",
+//      which act like named mailboxes.
+//   3. The app writes a "connect" command into the command mailbox.
+//   4. The board joins Wi-Fi and reports progress through the status mailbox,
+//      which notifies the app each time it changes.
+//   5. Wi-Fi settings and the backend URL are saved to flash, so the board
+//      reconnects after a reboot without the app.
+//
+// Mailboxes (keep UUIDs in sync with the app's src/ble.ts and vessel-sensor-pairing.ino):
+//   SSID       ...0002  app -> board  Wi-Fi network name
+//   PASS       ...0003  app -> board  Wi-Fi password
+//   COMMAND    ...0004  app -> board  1 = connect, 2 = disconnect, 3 = forget everything
+//   STATUS     ...0005  board -> app  "idle", "connecting", "connected <ip>" or "failed: ..."
+//   USER       ...0006  app -> board  username, only for school/work (enterprise) Wi-Fi
+//   DEVICE_ID  ...0007  board -> app  MAC address, same value sent as "sensorId" in readings
+//   DEVICE_TYPE...0008  board -> app  always "zone" for this sketch
+//   API_URL    ...0009  both ways     backend base URL, e.g. http://192.168.1.20:8080
+//   INTERVAL   ...000a  both ways     seconds between readings, 5 to 3600 (default 5)
+//
+// If USER is empty the board uses normal home Wi-Fi (WPA2-Personal).
+// If USER is set it uses WPA2-Enterprise (PEAP + MsCHAPv2).
+
+#include <ArduinoBLE.h>
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <esp_system.h>  // esp_read_mac
+#include "esp_wpa2.h"    // enterprise Wi-Fi functions
+#include <HTTPClient.h>
+#include <Adafruit_AHTX0.h>
+#include "Adafruit_VEML7700.h"
+
+const char* DEVICE_TYPE = "zone";
+const char* READINGS_PATH = "/api/zones/update";  // appended to the backend URL
+const unsigned long WIFI_TIMEOUT_MS = 20000;      // give up after 20 seconds
+const unsigned long RETRY_AFTER_MS = 30000;       // pause before retrying saved Wi-Fi
+
+// How often a reading is sent, in seconds. The app can change it over BLE.
+const uint32_t DEFAULT_INTERVAL_S = 5;
+const uint32_t MIN_INTERVAL_S = 5;
+const uint32_t MAX_INTERVAL_S = 3600;
+
+// Values the app can write to COMMAND.
+const uint8_t CMD_CONNECT = 1;
+const uint8_t CMD_DISCONNECT = 2;
+const uint8_t CMD_FORGET = 3;
+
+// The service is the group that holds all the mailboxes. The last number in each
+// UUID is what tells them apart. The number at the end of each line is the
+// longest value (in bytes) the mailbox can hold.
+BLEService wifiService("6f1a0001-5d0c-4c1e-9a52-3c6f1b7a0001");
+BLEStringCharacteristic ssidChar("6f1a0002-5d0c-4c1e-9a52-3c6f1b7a0001", BLEWrite, 32);
+BLEStringCharacteristic passChar("6f1a0003-5d0c-4c1e-9a52-3c6f1b7a0001", BLEWrite, 64);
+BLEStringCharacteristic userChar("6f1a0006-5d0c-4c1e-9a52-3c6f1b7a0001", BLEWrite, 64);
+BLEByteCharacteristic commandChar("6f1a0004-5d0c-4c1e-9a52-3c6f1b7a0001", BLEWrite);
+// BLENotify means the app is told immediately whenever this value changes.
+BLEStringCharacteristic statusChar("6f1a0005-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLENotify, 40);
+BLEStringCharacteristic deviceIdChar("6f1a0007-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead, 17);
+BLEStringCharacteristic deviceTypeChar("6f1a0008-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead, 8);
+// Readable so the app can confirm the URL the board accepted.
+BLEStringCharacteristic apiUrlChar("6f1a0009-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 96);
+// Seconds between readings, as text. Readable so the app can show the current value.
+BLEStringCharacteristic intervalChar("6f1a000a-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 5);
+
+// Settings kept in flash (namespace "floracle").
+Preferences prefs;
+
+// Latest values received from the app.
+String ssid;
+String password;
+String username;
+
+// Backend base URL. Read by the sensor task and written from loop(), so access goes
+// through getApiUrl()/setApiUrl().
+String apiBaseUrl;
+SemaphoreHandle_t apiUrlMutex;
+
+// Seconds between readings. Read by the sensor task and written from loop().
+volatile uint32_t sendIntervalS = DEFAULT_INTERVAL_S;
+
+// Advertised name. Kept global because the BLE library stores the pointer.
+String deviceName;
+
+// True while we are waiting for Wi-Fi to connect.
+bool connecting = false;
+unsigned long connectStartedAt = 0;
+// True when the current attempt uses settings loaded from flash, not typed in the app.
+bool usingSavedWifi = false;
+// When to retry saved Wi-Fi after a failed attempt (0 = no retry scheduled).
+unsigned long retryAt = 0;
+// Why the Wi-Fi stack last gave up on a connection attempt (0 = no reason yet).
+// Set by onWifiDisconnected(), which runs whenever Wi-Fi reports a disconnect.
+volatile uint8_t lastDisconnectReason = 0;
+
+//--------------------------------
+//    sensor data collection
+//--------------------------------
+
+struct SensorData{
+  String sensor_id;
+  float ambient_temperature;
+  float ambient_humidity;
+  float lux;
+};
+
+TaskHandle_t SensorReadTaskHandle = NULL;
+
+Adafruit_AHTX0 aht;
+Adafruit_VEML7700 veml = Adafruit_VEML7700();
+// False if a sensor was not found at boot. The board still pairs over BLE.
+bool sensorsReady = false;
+String node_mac_address;
+
+String getApiUrl() {
+  xSemaphoreTake(apiUrlMutex, portMAX_DELAY);
+  String copy = apiBaseUrl;
+  xSemaphoreGive(apiUrlMutex);
+  return copy;
+}
+
+void setApiUrl(const String& value) {
+  xSemaphoreTake(apiUrlMutex, portMAX_DELAY);
+  apiBaseUrl = value;
+  xSemaphoreGive(apiUrlMutex);
+}
+
+// Trims spaces and a trailing slash. Returns "" if the value is not an http(s) URL.
+String normalizeApiUrl(String value) {
+  value.trim();
+  while (value.endsWith("/")) value.remove(value.length() - 1);
+  if (!value.startsWith("http://") && !value.startsWith("https://")) return "";
+  return value;
+}
+
+String serializeSensorData(const SensorData& data) {
+  JsonDocument doc;
+
+  doc["sensorId"] = data.sensor_id;
+  doc["ambientTemperature"] = data.ambient_temperature;
+  doc["ambientHumidity"] = data.ambient_humidity;
+  doc["lux"] = data.lux;
+  String requestBody;
+  serializeJson(doc, requestBody);
+  return requestBody;
+}
+
+void sendPostRequest(const String& target, const SensorData& data) {
+  WiFiClient client;
+  HTTPClient http;
+  http.setTimeout(5000);
+  if (http.begin(client, target)) {
+    http.addHeader("Content-Type", "application/json");
+    String payload = serializeSensorData(data);
+    int httpResponseCode = http.POST(payload);
+    Serial.println("ResponseCode");
+    Serial.println(httpResponseCode);
+    if (httpResponseCode < 0){
+      Serial.println(HTTPClient::errorToString(httpResponseCode));
+    }
+    http.end();
+  }
+}
+
+void SensorReadTask(void* parameter){
+  for(;;){
+    String baseUrl = getApiUrl();
+    if (!sensorsReady) {
+      Serial.println("Task skipped: sensor not found");
+    } else if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("Task waiting for Wi-Fi connection...");
+    } else if (baseUrl.length() == 0) {
+      Serial.println("Task waiting for backend URL...");
+    } else {
+      sensors_event_t humidity, temp;
+      aht.getEvent(&humidity, &temp);  // fills temp and humidity with fresh data
+
+      SensorData current_data;
+      current_data.sensor_id = node_mac_address;
+      current_data.ambient_temperature = temp.temperature;
+      current_data.ambient_humidity = humidity.relative_humidity;
+      current_data.lux = veml.readLux();
+      sendPostRequest(baseUrl + READINGS_PATH, current_data);
+    }
+    // Wait out the interval one second at a time, so a new interval applies quickly.
+    for (uint32_t waited = 0; waited < sendIntervalS; waited++) {
+      vTaskDelay(1000 / portTICK_PERIOD_MS);
+    }
+  }
+}
+
+// Reads the Wi-Fi station MAC straight from the chip, so it is correct before Wi-Fi
+// starts. Same "AA:BB:CC:DD:EE:FF" format as WiFi.macAddress().
+String readMacAddress() {
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  char buf[18];
+  snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  return String(buf);
+}
+
+void onWifiDisconnected(arduino_event_id_t event, arduino_event_info_t info) {
+  lastDisconnectReason = info.wifi_sta_disconnected.reason;
+  Serial.println("Wi-Fi disconnect reason: " + String(lastDisconnectReason));
+}
+
+// Turns a disconnect reason into a short message for the app (under 40 characters).
+String failureMessage() {
+  switch (lastDisconnectReason) {
+    case WIFI_REASON_NO_AP_FOUND:
+      return "failed: network not found";
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_AUTH_EXPIRE:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+      return "failed: wrong password?";
+    case 0:
+      return "failed: no response";
+    default:
+      return "failed: reason " + String(lastDisconnectReason);
+  }
+}
+
+// Prints the status to the serial monitor and sends it to the app.
+void setStatus(const String& status) {
+  Serial.println("Status: " + status);
+  statusChar.writeValue(status);
+}
+
+// Starts joining Wi-Fi. Does not wait: checkWifi() watches for the result.
+void startWifi() {
+  if (ssid.length() == 0) {
+    setStatus("failed");
+    return;
+  }
+
+  // Start clean so settings from a previous attempt do not linger.
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_STA);
+  esp_wifi_sta_wpa2_ent_disable();
+
+  if (username.length() > 0) {
+    // Enterprise Wi-Fi: the credentials are set first, then begin() needs only the name.
+    esp_wifi_sta_wpa2_ent_set_identity((uint8_t*)username.c_str(), username.length());
+    esp_wifi_sta_wpa2_ent_set_username((uint8_t*)username.c_str(), username.length());
+    esp_wifi_sta_wpa2_ent_set_password((uint8_t*)password.c_str(), password.length());
+    esp_wifi_sta_wpa2_ent_enable();
+    WiFi.begin(ssid.c_str());
+  } else {
+    // Home Wi-Fi: name and password are enough.
+    WiFi.begin(ssid.c_str(), password.c_str());
+  }
+
+  Serial.println("Joining \"" + ssid + "\" (" + (username.length() > 0 ? "enterprise" : "personal") +
+                 "), password length " + String(password.length()));
+
+  connecting = true;
+  retryAt = 0;
+  lastDisconnectReason = 0;
+  connectStartedAt = millis();
+  setStatus("connecting");
+}
+
+// Saves the Wi-Fi settings that just worked.
+void saveWifi() {
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", password);
+  prefs.putString("user", username);
+}
+
+// Called every loop. Reports success, or failure after the timeout.
+void checkWifi() {
+  if (connecting) {
+    if (WiFi.status() == WL_CONNECTED) {
+      connecting = false;
+      if (!usingSavedWifi) saveWifi();  // settings from flash are already saved
+      usingSavedWifi = true;
+      setStatus("connected " + WiFi.localIP().toString());
+    } else if (millis() - connectStartedAt > WIFI_TIMEOUT_MS) {
+      connecting = false;
+      WiFi.disconnect();
+      setStatus(failureMessage());
+      // Settings from flash may fail only because the router is still starting up.
+      if (usingSavedWifi) retryAt = millis() + RETRY_AFTER_MS;
+    }
+  } else if (retryAt != 0 && millis() >= retryAt) {
+    startWifi();
+  }
+}
+
+// Wipes everything saved in flash and goes back to the unpaired state.
+void forgetAll() {
+  prefs.clear();
+  ssid = "";
+  password = "";
+  username = "";
+  setApiUrl("");
+  apiUrlChar.writeValue("");
+  sendIntervalS = DEFAULT_INTERVAL_S;
+  intervalChar.writeValue(String(sendIntervalS));
+  connecting = false;
+  usingSavedWifi = false;
+  retryAt = 0;
+  WiFi.disconnect(true);
+  setStatus("idle");
+}
+
+// When the phone disconnects, start advertising again so it can reconnect.
+void onBleDisconnected(BLEDevice central) {
+  Serial.println("Phone disconnected: " + central.address());
+  BLE.advertise();
+}
+
+void setup() {
+  Serial.begin(115200);
+  // Wait up to 3 seconds for the serial monitor, but still run without USB.
+  unsigned long start = millis();
+  while (!Serial && millis() - start < 3000);
+
+  apiUrlMutex = xSemaphoreCreateMutex();
+  node_mac_address = readMacAddress();
+  // "AA:BB:CC:DD:EE:FF" -> "EEFF"
+  deviceName = "Floracle-Zone-" + node_mac_address.substring(12, 14) + node_mac_address.substring(15, 17);
+
+  prefs.begin("floracle", false);
+  ssid = prefs.getString("ssid", "");
+  password = prefs.getString("pass", "");
+  username = prefs.getString("user", "");
+  setApiUrl(normalizeApiUrl(prefs.getString("api", "")));
+  sendIntervalS = constrain(prefs.getUInt("interval", DEFAULT_INTERVAL_S), MIN_INTERVAL_S, MAX_INTERVAL_S);
+
+  WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+
+  if (!BLE.begin()) {
+    Serial.println("Starting Bluetooth failed!");
+    while (1);  // stop here
+  }
+
+  // Put all the mailboxes into the service, then publish the service.
+  wifiService.addCharacteristic(ssidChar);
+  wifiService.addCharacteristic(passChar);
+  wifiService.addCharacteristic(userChar);
+  wifiService.addCharacteristic(commandChar);
+  wifiService.addCharacteristic(statusChar);
+  wifiService.addCharacteristic(deviceIdChar);
+  wifiService.addCharacteristic(deviceTypeChar);
+  wifiService.addCharacteristic(apiUrlChar);
+  wifiService.addCharacteristic(intervalChar);
+  BLE.addService(wifiService);
+
+  // Advertising the service lets the app find this board by scanning for it.
+  BLE.setLocalName(deviceName.c_str());
+  BLE.setAdvertisedService(wifiService);
+  BLE.setEventHandler(BLEDisconnected, onBleDisconnected);
+
+  deviceIdChar.writeValue(node_mac_address);
+  deviceTypeChar.writeValue(DEVICE_TYPE);
+  apiUrlChar.writeValue(getApiUrl());
+  intervalChar.writeValue(String(sendIntervalS));
+  statusChar.writeValue("idle");
+  BLE.advertise();
+  Serial.println("Advertising as " + deviceName + ", sensorId " + node_mac_address);
+
+  // Do not stop here if a sensor is missing: the board must stay pairable.
+  bool ahtOk = aht.begin();
+  bool vemlOk = veml.begin();
+  if (!ahtOk) Serial.println("Could not find AHT sensor. Check wiring");
+  if (!vemlOk) Serial.println("Could not find VEML7700 light sensor. Check wiring");
+  sensorsReady = ahtOk && vemlOk;
+
+  xTaskCreatePinnedToCore(
+    SensorReadTask,
+    "SensorReadTask",
+    20480,
+    NULL,
+    1,
+    &SensorReadTaskHandle,
+    1
+  );
+
+  // Rejoin the saved network without waiting for the app.
+  if (ssid.length() > 0) {
+    usingSavedWifi = true;
+    startWifi();
+  }
+}
+
+void loop() {
+  BLE.poll();  // lets the BLE library handle messages from the phone
+
+  // written() is true once each time the app writes a new value.
+  if (ssidChar.written()) ssid = ssidChar.value();
+  if (passChar.written()) password = passChar.value();
+  if (userChar.written()) username = userChar.value();
+
+  if (apiUrlChar.written()) {
+    String value = normalizeApiUrl(apiUrlChar.value());
+    if (value.length() > 0) {
+      setApiUrl(value);
+      prefs.putString("api", value);
+    } else {
+      Serial.println("Ignored backend URL: must start with http:// or https://");
+    }
+    // Echo what the board is actually using so the app can confirm it.
+    apiUrlChar.writeValue(getApiUrl());
+  }
+
+  if (intervalChar.written()) {
+    long value = intervalChar.value().toInt();  // 0 when the text is not a number
+    if (value >= (long)MIN_INTERVAL_S && value <= (long)MAX_INTERVAL_S) {
+      sendIntervalS = value;
+      prefs.putUInt("interval", sendIntervalS);
+    } else {
+      Serial.println("Ignored send interval: must be " + String(MIN_INTERVAL_S) + " to " + String(MAX_INTERVAL_S) + " seconds");
+    }
+    // Echo what the board is actually using so the app can confirm it.
+    intervalChar.writeValue(String(sendIntervalS));
+  }
+
+  if (commandChar.written()) {
+    uint8_t command = commandChar.value();
+    if (command == CMD_CONNECT) {
+      usingSavedWifi = false;  // typed in the app, so do not retry it automatically
+      startWifi();
+    } else if (command == CMD_DISCONNECT) {
+      connecting = false;
+      retryAt = 0;
+      WiFi.disconnect();
+      setStatus("idle");
+    } else if (command == CMD_FORGET) {
+      forgetAll();
+    }
+  }
+
+  checkWifi();
+  delay(10);
+}
