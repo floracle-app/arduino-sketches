@@ -23,6 +23,7 @@
 //   DEVICE_TYPE...0008  board -> app  always "zone" for this sketch
 //   API_URL    ...0009  both ways     backend base URL, e.g. http://192.168.1.20:8080
 //   INTERVAL   ...000a  both ways     seconds between readings, 5 to 3600 (default 5)
+//   READINGS   ...000d  both ways     "1" sends readings, "0" pauses them (default "1")
 //
 // If USER is empty the board uses normal home Wi-Fi (WPA2-Personal).
 // If USER is set it uses WPA2-Enterprise (PEAP + MsCHAPv2).
@@ -68,6 +69,8 @@ BLEStringCharacteristic deviceTypeChar("6f1a0008-5d0c-4c1e-9a52-3c6f1b7a0001", B
 BLEStringCharacteristic apiUrlChar("6f1a0009-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 96);
 // Seconds between readings, as text. Readable so the app can show the current value.
 BLEStringCharacteristic intervalChar("6f1a000a-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 5);
+// "1" or "0" as text. Readable so the app can show whether readings are being sent.
+BLEStringCharacteristic readingsChar("6f1a000d-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 1);
 
 // Settings kept in flash (namespace "floracle").
 Preferences prefs;
@@ -84,6 +87,9 @@ SemaphoreHandle_t apiUrlMutex;
 
 // Seconds between readings. Read by the sensor task and written from loop().
 volatile uint32_t sendIntervalS = DEFAULT_INTERVAL_S;
+
+// False while the app has paused readings. Read by the sensor task and written from loop().
+volatile bool readingsEnabled = true;
 
 // Advertised name. Kept global because the BLE library stores the pointer.
 String deviceName;
@@ -171,7 +177,9 @@ void sendPostRequest(const String& target, const SensorData& data) {
 void SensorReadTask(void* parameter){
   for(;;){
     String baseUrl = getApiUrl();
-    if (!sensorsReady) {
+    if (!readingsEnabled) {
+      Serial.println("Task paused from the app");
+    } else if (!sensorsReady) {
       Serial.println("Task skipped: sensor not found");
     } else if (WiFi.status() != WL_CONNECTED) {
       Serial.println("Task waiting for Wi-Fi connection...");
@@ -305,6 +313,8 @@ void forgetAll() {
   apiUrlChar.writeValue("");
   sendIntervalS = DEFAULT_INTERVAL_S;
   intervalChar.writeValue(String(sendIntervalS));
+  readingsEnabled = true;
+  readingsChar.writeValue("1");
   connecting = false;
   usingSavedWifi = false;
   retryAt = 0;
@@ -335,6 +345,7 @@ void setup() {
   username = prefs.getString("user", "");
   setApiUrl(normalizeApiUrl(prefs.getString("api", "")));
   sendIntervalS = constrain(prefs.getUInt("interval", DEFAULT_INTERVAL_S), MIN_INTERVAL_S, MAX_INTERVAL_S);
+  readingsEnabled = prefs.getBool("enabled", true);
 
   WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
 
@@ -353,6 +364,7 @@ void setup() {
   wifiService.addCharacteristic(deviceTypeChar);
   wifiService.addCharacteristic(apiUrlChar);
   wifiService.addCharacteristic(intervalChar);
+  wifiService.addCharacteristic(readingsChar);
   BLE.addService(wifiService);
 
   // Advertising the service lets the app find this board by scanning for it.
@@ -364,6 +376,7 @@ void setup() {
   deviceTypeChar.writeValue(DEVICE_TYPE);
   apiUrlChar.writeValue(getApiUrl());
   intervalChar.writeValue(String(sendIntervalS));
+  readingsChar.writeValue(readingsEnabled ? "1" : "0");
   statusChar.writeValue("idle");
   BLE.advertise();
   Serial.println("Advertising as " + deviceName + ", sensorId " + node_mac_address);
@@ -422,6 +435,18 @@ void loop() {
     }
     // Echo what the board is actually using so the app can confirm it.
     intervalChar.writeValue(String(sendIntervalS));
+  }
+
+  if (readingsChar.written()) {
+    String value = readingsChar.value();
+    if (value == "1" || value == "0") {
+      readingsEnabled = (value == "1");
+      prefs.putBool("enabled", readingsEnabled);
+    } else {
+      Serial.println("Ignored readings setting: must be 1 or 0");
+    }
+    // Echo what the board is actually doing so the app can confirm it.
+    readingsChar.writeValue(readingsEnabled ? "1" : "0");
   }
 
   if (commandChar.written()) {
