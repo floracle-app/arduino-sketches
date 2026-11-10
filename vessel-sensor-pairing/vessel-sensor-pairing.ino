@@ -22,6 +22,12 @@
 //   DEVICE_TYPE...0008  board -> app  always "vessel" for this sketch
 //   API_URL    ...0009  both ways     backend base URL, e.g. http://192.168.1.20:8080
 //   INTERVAL   ...000a  both ways     seconds between readings, 5 to 3600 (default 5)
+//   READINGS   ...000d  both ways     "1" sends readings, "0" pauses them (default "1")
+//   CALIBRATION...000b  both ways     "dry,wet" raw soil readings, e.g. "2650,925". The app
+//                                     measures them; the board saves them and uses them to turn
+//                                     the raw reading into moisturePercent
+//   RAW_SOIL   ...000c  board -> app  live raw soil reading, refreshed about twice a second
+//                                     while a phone is connected (for the calibration screen)
 //
 // If USER is empty the board uses normal home Wi-Fi (WPA2-Personal).
 // If USER is set it uses WPA2-Enterprise (PEAP + MsCHAPv2).
@@ -57,6 +63,15 @@ const uint32_t DEFAULT_INTERVAL_S = 5;
 const uint32_t MIN_INTERVAL_S = 5;
 const uint32_t MAX_INTERVAL_S = 3600;
 
+// Soil moisture calibration: raw readings for completely dry and completely wet. Defaults
+// are used until the app sends its own. A calibration is rejected unless dry is above wet
+// by at least MIN_CALIBRATION_SPAN, which also keeps the percentage maths from dividing by zero.
+const int DEFAULT_DRY_VAL = 2650;
+const int DEFAULT_WET_VAL = 925;
+const int MAX_RAW_VAL = 4095;  // 12-bit analog reading
+const int MIN_CALIBRATION_SPAN = 200;
+const unsigned long RAW_UPDATE_MS = 500;  // how often the live raw reading is refreshed
+
 // Values the app can write to COMMAND.
 const uint8_t CMD_CONNECT = 1;
 const uint8_t CMD_DISCONNECT = 2;
@@ -78,6 +93,12 @@ BLEStringCharacteristic deviceTypeChar("6f1a0008-5d0c-4c1e-9a52-3c6f1b7a0001", B
 BLEStringCharacteristic apiUrlChar("6f1a0009-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 96);
 // Seconds between readings, as text. Readable so the app can show the current value.
 BLEStringCharacteristic intervalChar("6f1a000a-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 5);
+// "1" or "0" as text. Readable so the app can show whether readings are being sent.
+BLEStringCharacteristic readingsChar("6f1a000d-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 1);
+// "dry,wet" as text. Readable so the app can confirm what the board kept.
+BLEStringCharacteristic calibrationChar("6f1a000b-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 11);
+// Latest raw soil reading, as text.
+BLEStringCharacteristic rawSoilChar("6f1a000c-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLENotify, 5);
 
 // Settings kept in flash (namespace "floracle").
 Preferences prefs;
@@ -94,6 +115,14 @@ SemaphoreHandle_t apiUrlMutex;
 
 // Seconds between readings. Read by the sensor task and written from loop().
 volatile uint32_t sendIntervalS = DEFAULT_INTERVAL_S;
+
+// False while the app has paused readings. Read by the sensor task and written from loop().
+volatile bool readingsEnabled = true;
+
+// Soil calibration. Read by the sensor task and written from loop().
+volatile int dryVal = DEFAULT_DRY_VAL;
+volatile int wetVal = DEFAULT_WET_VAL;
+unsigned long lastRawUpdate = 0;
 
 // Advertised name. Kept global because the BLE library stores the pointer.
 String deviceName;
@@ -126,8 +155,6 @@ OneWire oneWire(ONEWIRE_PIN);
 DallasTemperature sensors(&oneWire);
 String node_mac_address;
 
-const int DRY_VAL = 2650;
-const int WET_VAL = 925;
 const int SAMPLES = 100;
 
 int readSmooth( int pin){
@@ -158,6 +185,11 @@ String normalizeApiUrl(String value) {
   while (value.endsWith("/")) value.remove(value.length() - 1);
   if (!value.startsWith("http://") && !value.startsWith("https://")) return "";
   return value;
+}
+
+// The calibration as "dry,wet", the format of the CALIBRATION mailbox.
+String calibrationText() {
+  return String(dryVal) + "," + String(wetVal);
 }
 
 String serializeSensorData(const SensorData& data) {
@@ -193,7 +225,9 @@ void sendPostRequest(const String& target, const SensorData& data) {
 void SesnorReadTask(void* parameter){
   for(;;){
     String baseUrl = getApiUrl();
-    if (WiFi.status() != WL_CONNECTED) {
+    if (!readingsEnabled) {
+      Serial.println("Task paused from the app");
+    } else if (WiFi.status() != WL_CONNECTED) {
       Serial.println("Task waiting for Wi-Fi connection...");
     } else if (baseUrl.length() == 0) {
       Serial.println("Task waiting for backend URL...");
@@ -203,7 +237,7 @@ void SesnorReadTask(void* parameter){
       current_data.ss_capread = readSmooth(SOIL_PIN);
       sensors.requestTemperatures();
       current_data.soil_temperature = sensors.getTempCByIndex(0);
-      current_data.moisture_percent = map(current_data.ss_capread, DRY_VAL, WET_VAL, 0, 100);
+      current_data.moisture_percent = map(current_data.ss_capread, dryVal, wetVal, 0, 100);
       current_data.moisture_percent = constrain(current_data.moisture_percent, 0, 100);
       Serial.printf("Soil: raw %u, %d%%, temperature %.1f C%s\n", current_data.ss_capread,
                     current_data.moisture_percent, current_data.soil_temperature,
@@ -328,6 +362,11 @@ void forgetAll() {
   apiUrlChar.writeValue("");
   sendIntervalS = DEFAULT_INTERVAL_S;
   intervalChar.writeValue(String(sendIntervalS));
+  readingsEnabled = true;
+  readingsChar.writeValue("1");
+  dryVal = DEFAULT_DRY_VAL;
+  wetVal = DEFAULT_WET_VAL;
+  calibrationChar.writeValue(calibrationText());
   connecting = false;
   usingSavedWifi = false;
   retryAt = 0;
@@ -358,6 +397,13 @@ void setup() {
   username = prefs.getString("user", "");
   setApiUrl(normalizeApiUrl(prefs.getString("api", "")));
   sendIntervalS = constrain(prefs.getUInt("interval", DEFAULT_INTERVAL_S), MIN_INTERVAL_S, MAX_INTERVAL_S);
+  readingsEnabled = prefs.getBool("enabled", true);
+  int savedDry = prefs.getInt("dry", DEFAULT_DRY_VAL);
+  int savedWet = prefs.getInt("wet", DEFAULT_WET_VAL);
+  if (savedDry - savedWet >= MIN_CALIBRATION_SPAN && savedDry <= MAX_RAW_VAL && savedWet >= 0) {
+    dryVal = savedDry;
+    wetVal = savedWet;
+  }
 
   WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
 
@@ -376,6 +422,9 @@ void setup() {
   wifiService.addCharacteristic(deviceTypeChar);
   wifiService.addCharacteristic(apiUrlChar);
   wifiService.addCharacteristic(intervalChar);
+  wifiService.addCharacteristic(readingsChar);
+  wifiService.addCharacteristic(calibrationChar);
+  wifiService.addCharacteristic(rawSoilChar);
   BLE.addService(wifiService);
 
   // Advertising the service lets the app find this board by scanning for it.
@@ -387,6 +436,9 @@ void setup() {
   deviceTypeChar.writeValue(DEVICE_TYPE);
   apiUrlChar.writeValue(getApiUrl());
   intervalChar.writeValue(String(sendIntervalS));
+  readingsChar.writeValue(readingsEnabled ? "1" : "0");
+  calibrationChar.writeValue(calibrationText());
+  rawSoilChar.writeValue("0");
   statusChar.writeValue("idle");
   BLE.advertise();
   Serial.println("Advertising as " + deviceName + ", sensorId " + node_mac_address);
@@ -440,6 +492,44 @@ void loop() {
     }
     // Echo what the board is actually using so the app can confirm it.
     intervalChar.writeValue(String(sendIntervalS));
+  }
+
+  if (readingsChar.written()) {
+    String value = readingsChar.value();
+    if (value == "1" || value == "0") {
+      readingsEnabled = (value == "1");
+      prefs.putBool("enabled", readingsEnabled);
+    } else {
+      Serial.println("Ignored readings setting: must be 1 or 0");
+    }
+    // Echo what the board is actually doing so the app can confirm it.
+    readingsChar.writeValue(readingsEnabled ? "1" : "0");
+  }
+
+  if (calibrationChar.written()) {
+    String text = calibrationChar.value();
+    int comma = text.indexOf(',');
+    if (comma > 0) {
+      int dry = text.substring(0, comma).toInt();  // 0 when the text is not a number
+      int wet = text.substring(comma + 1).toInt();
+      if (dry <= MAX_RAW_VAL && wet >= 0 && dry - wet >= MIN_CALIBRATION_SPAN) {
+        dryVal = dry;
+        wetVal = wet;
+        prefs.putInt("dry", dry);
+        prefs.putInt("wet", wet);
+      } else {
+        Serial.println("Ignored calibration: dry must be above wet by at least " + String(MIN_CALIBRATION_SPAN));
+      }
+    }
+    // Echo what the board is actually using so the app can confirm it.
+    calibrationChar.writeValue(calibrationText());
+  }
+
+  // Live raw reading for the calibration screen. Only sampled while a phone is connected,
+  // because each sample takes the board's analog pin for a few milliseconds.
+  if (BLE.connected() && millis() - lastRawUpdate >= RAW_UPDATE_MS) {
+    lastRawUpdate = millis();
+    rawSoilChar.writeValue(String(readSmooth(SOIL_PIN)));
   }
 
   if (commandChar.written()) {
