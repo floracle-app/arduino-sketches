@@ -38,7 +38,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <WiFi.h>
-#include <esp_system.h>  // esp_read_mac
+#include <esp_mac.h>     // esp_read_mac (split out of esp_system.h in ESP-IDF 5)
 #include "esp_wpa2.h"    // enterprise Wi-Fi functions
 #include <HTTPClient.h>
 
@@ -51,7 +51,12 @@
 //   ONEWIRE_PIN  DS18B20 soil temperature sensor, data wire (pin labelled D4). It also needs
 //                a 4.7 kOhm resistor between the data wire and 3V3.
 const int SOIL_PIN = A0;
+// Generic ESP32 boards (e.g. ELEGOO) have no D4 label, so use GPIO 4 there.
+#ifdef D4
 const int ONEWIRE_PIN = D4;
+#else
+const int ONEWIRE_PIN = 4;
+#endif
 
 const char* DEVICE_TYPE = "vessel";
 const char* READINGS_PATH = "/api/vessels/update";  // appended to the backend URL
