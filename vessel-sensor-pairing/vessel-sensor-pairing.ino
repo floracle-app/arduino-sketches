@@ -15,7 +15,8 @@
 // Mailboxes (keep UUIDs in sync with the app's src/ble.ts):
 //   SSID       ...0002  app -> board  Wi-Fi network name
 //   PASS       ...0003  app -> board  Wi-Fi password
-//   COMMAND    ...0004  app -> board  1 = connect, 2 = disconnect, 3 = forget everything
+//   COMMAND    ...0004  app -> board  1 = connect, 2 = disconnect, 3 = forget everything,
+//                                     4 = scan for Wi-Fi networks
 //   STATUS     ...0005  board -> app  "idle", "connecting", "connected <ip>" or "failed: ..."
 //   USER       ...0006  app -> board  username, only for school/work (enterprise) Wi-Fi
 //   DEVICE_ID  ...0007  board -> app  MAC address, same value sent as "sensorId" in readings
@@ -23,6 +24,11 @@
 //   API_URL    ...0009  both ways     backend base URL, e.g. http://192.168.1.20:8080
 //   INTERVAL   ...000a  both ways     seconds between readings, 5 to 3600 (default 5)
 //   READINGS   ...000d  both ways     "1" sends readings, "0" pauses them (default "1")
+//   NETWORKS   ...000e  board -> app  Wi-Fi scan results. The first line is "idle", "scanning",
+//                                     "done" or "failed". After "done", one line per network:
+//                                     "<rssi>,<security>,<name>", where security is o (open),
+//                                     p (password) or e (enterprise). Strongest first, one line
+//                                     per name, up to 512 bytes
 //   CALIBRATION...000b  both ways     "dry,wet" raw soil readings, e.g. "2650,925". The app
 //                                     measures them; the board saves them and uses them to turn
 //                                     the raw reading into moisturePercent
@@ -81,6 +87,12 @@ const unsigned long RAW_UPDATE_MS = 500;  // how often the live raw reading is r
 const uint8_t CMD_CONNECT = 1;
 const uint8_t CMD_DISCONNECT = 2;
 const uint8_t CMD_FORGET = 3;
+const uint8_t CMD_SCAN = 4;
+
+// Wi-Fi scan limits. The list must fit in one BLE characteristic (512 bytes at most).
+const size_t NETWORKS_MAX_BYTES = 512;
+const int SCAN_MAX_RESULTS = 64;               // results beyond this are ignored
+const unsigned long SCAN_TIMEOUT_MS = 15000;   // give up on a scan after 15 seconds
 
 // The service is the group that holds all the mailboxes. The last number in each
 // UUID is what tells them apart. The number at the end of each line is the
@@ -100,6 +112,8 @@ BLEStringCharacteristic apiUrlChar("6f1a0009-5d0c-4c1e-9a52-3c6f1b7a0001", BLERe
 BLEStringCharacteristic intervalChar("6f1a000a-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 5);
 // "1" or "0" as text. Readable so the app can show whether readings are being sent.
 BLEStringCharacteristic readingsChar("6f1a000d-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 1);
+// Wi-Fi scan results, as text. The app reads it after sending CMD_SCAN.
+BLEStringCharacteristic networksChar("6f1a000e-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead, NETWORKS_MAX_BYTES);
 // "dry,wet" as text. Readable so the app can confirm what the board kept.
 BLEStringCharacteristic calibrationChar("6f1a000b-5d0c-4c1e-9a52-3c6f1b7a0001", BLERead | BLEWrite, 11);
 // Latest raw soil reading, as text.
@@ -134,6 +148,9 @@ String deviceName;
 
 // True while we are waiting for Wi-Fi to connect.
 bool connecting = false;
+// True while a Wi-Fi scan runs in the background.
+bool scanning = false;
+unsigned long scanStartedAt = 0;
 unsigned long connectStartedAt = 0;
 // True when the current attempt uses settings loaded from flash, not typed in the app.
 bool usingSavedWifi = false;
@@ -274,6 +291,101 @@ void onWifiDisconnected(arduino_event_id_t event, arduino_event_info_t info) {
 }
 
 // Turns a disconnect reason into a short message for the app (under 40 characters).
+// Starts a Wi-Fi scan in the background. checkNetworkScan() reports the result.
+void startNetworkScan() {
+  if (scanning) return;
+  // The radio cannot scan while it is joining a network.
+  if (connecting) {
+    networksChar.writeValue("failed");
+    return;
+  }
+  if (WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_STA);
+  WiFi.scanDelete();
+  if (WiFi.scanNetworks(true) == WIFI_SCAN_FAILED) {
+    networksChar.writeValue("failed");
+    return;
+  }
+  scanning = true;
+  scanStartedAt = millis();
+  networksChar.writeValue("scanning");
+  Serial.println("Scanning for Wi-Fi networks");
+}
+
+// Stops reporting a scan, e.g. because Wi-Fi is about to be restarted.
+void cancelNetworkScan() {
+  if (!scanning) return;
+  scanning = false;
+  WiFi.scanDelete();
+  networksChar.writeValue("idle");
+}
+
+char securityCode(wifi_auth_mode_t mode) {
+  if (mode == WIFI_AUTH_OPEN) return 'o';
+  if (mode == WIFI_AUTH_WPA2_ENTERPRISE) return 'e';
+  return 'p';
+}
+
+// Builds the NETWORKS text from the finished scan: strongest first, one line per name.
+String formatNetworks(int count) {
+  int n = min(count, SCAN_MAX_RESULTS);
+  int order[SCAN_MAX_RESULTS];
+  for (int i = 0; i < n; i++) order[i] = i;
+  // Insertion sort by signal strength, strongest first.
+  for (int i = 1; i < n; i++) {
+    int idx = order[i];
+    int j = i - 1;
+    while (j >= 0 && WiFi.RSSI(order[j]) < WiFi.RSSI(idx)) {
+      order[j + 1] = order[j];
+      j--;
+    }
+    order[j + 1] = idx;
+  }
+
+  String list = "done\n";
+  for (int i = 0; i < n; i++) {
+    int idx = order[i];
+    String name = WiFi.SSID(idx);
+    // Hidden networks have no name; a newline would break the line format.
+    if (name.length() == 0 || name.indexOf('\n') >= 0) continue;
+
+    // Several access points can share a name; the strongest came first.
+    bool seen = false;
+    for (int k = 0; k < i; k++) {
+      if (WiFi.SSID(order[k]) == name) {
+        seen = true;
+        break;
+      }
+    }
+    if (seen) continue;
+
+    String line = String(WiFi.RSSI(idx)) + "," + securityCode(WiFi.encryptionType(idx)) + "," + name + "\n";
+    if (list.length() + line.length() > NETWORKS_MAX_BYTES) break;
+    list += line;
+  }
+  return list;
+}
+
+// Called every loop. Publishes the scan results once the scan finishes.
+void checkNetworkScan() {
+  if (!scanning) return;
+  int16_t count = WiFi.scanComplete();
+  if (count == WIFI_SCAN_RUNNING) {
+    if (millis() - scanStartedAt > SCAN_TIMEOUT_MS) {
+      cancelNetworkScan();
+      networksChar.writeValue("failed");
+    }
+    return;
+  }
+  scanning = false;
+  if (count < 0) {
+    networksChar.writeValue("failed");
+    return;
+  }
+  networksChar.writeValue(formatNetworks(count));
+  WiFi.scanDelete();
+  Serial.println("Wi-Fi scan found " + String(count) + " networks");
+}
+
 String failureMessage() {
   switch (lastDisconnectReason) {
     case WIFI_REASON_NO_AP_FOUND:
@@ -304,6 +416,7 @@ void startWifi() {
   }
 
   // Start clean so settings from a previous attempt do not linger.
+  cancelNetworkScan();
   WiFi.disconnect(true);
   WiFi.mode(WIFI_STA);
   esp_wifi_sta_wpa2_ent_disable();
@@ -352,7 +465,7 @@ void checkWifi() {
       // Settings from flash may fail only because the router is still starting up.
       if (usingSavedWifi) retryAt = millis() + RETRY_AFTER_MS;
     }
-  } else if (retryAt != 0 && millis() >= retryAt) {
+  } else if (retryAt != 0 && millis() >= retryAt && !scanning) {
     startWifi();
   }
 }
@@ -375,6 +488,7 @@ void forgetAll() {
   connecting = false;
   usingSavedWifi = false;
   retryAt = 0;
+  cancelNetworkScan();
   WiFi.disconnect(true);
   setStatus("idle");
 }
@@ -428,6 +542,7 @@ void setup() {
   wifiService.addCharacteristic(apiUrlChar);
   wifiService.addCharacteristic(intervalChar);
   wifiService.addCharacteristic(readingsChar);
+  wifiService.addCharacteristic(networksChar);
   wifiService.addCharacteristic(calibrationChar);
   wifiService.addCharacteristic(rawSoilChar);
   BLE.addService(wifiService);
@@ -444,6 +559,7 @@ void setup() {
   readingsChar.writeValue(readingsEnabled ? "1" : "0");
   calibrationChar.writeValue(calibrationText());
   rawSoilChar.writeValue("0");
+  networksChar.writeValue("idle");
   statusChar.writeValue("idle");
   BLE.advertise();
   Serial.println("Advertising as " + deviceName + ", sensorId " + node_mac_address);
@@ -549,9 +665,12 @@ void loop() {
       setStatus("idle");
     } else if (command == CMD_FORGET) {
       forgetAll();
+    } else if (command == CMD_SCAN) {
+      startNetworkScan();
     }
   }
 
   checkWifi();
+  checkNetworkScan();
   delay(10);
 }
