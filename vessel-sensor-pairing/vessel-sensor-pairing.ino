@@ -58,7 +58,8 @@
 //                a 4.7 kOhm resistor between the data wire and 3V3.
 const int SOIL_PIN = A0;
 // Generic ESP32 boards (e.g. ELEGOO) have no D4 label, so use GPIO 4 there.
-#ifdef D4
+// D4 is a constant, not a macro, so test for the board instead of using #ifdef D4.
+#ifdef ARDUINO_NANO_ESP32
 const int ONEWIRE_PIN = D4;
 #else
 const int ONEWIRE_PIN = 4;
