@@ -12,6 +12,7 @@ ESP32 sketches that read soil and ambient sensors and POST readings to the Flora
 | `zone-data/` | Ambient node: AHT10/AHT20 temperature and humidity + VEML7700 light (lux) |
 | `vessel-sensor-pairing/` | Soil node with BLE Wi-Fi setup built in (advertises as `Floracle-Vessel-XXXX`). Settings persist in flash |
 | `zone-sensor-pairing/` | Ambient node with BLE Wi-Fi setup built in (advertises as `Floracle-Zone-XXXX`). Settings persist in flash |
+| `blinkingeyes/` | Offline demo of the animated oracle face on a 280x240 ST7789 display. `tools/make_oracle_art.py` builds `oracle_art.h` from `The_Oracle.png` |
 | `bluetooth/` | Arduino Nano ESP32 sketch that receives Wi-Fi credentials over BLE |
 | `bluetooth-app/` | Expo (React Native) test app that sends Wi-Fi credentials to the `bluetooth/` sketch |
 | `sensor-setup/`, `farmindale-login-test/` | WPA2-Enterprise (school Wi-Fi) connection tests |
@@ -73,6 +74,7 @@ These use the same service and characteristics as above, plus three more. They a
 - Scan by service UUID and tell the types apart by the advertised name prefix (`Floracle-Vessel-` or `Floracle-Zone-`).
 - These sketches need no `arduino_secrets.h`. They are written for the Nano ESP32 (`arduino:esp32:nano_nora`) like `bluetooth/`. The vessel sketch's pins are defined at the top of the file (`SOIL_PIN` for the analog moisture sensor, `ONEWIRE_PIN` = `D4` for the DS18B20); the zone sketch reads an AHT10/AHT20 and a VEML7700 over I2C.
 - `esp_read_mac` gives the sensor ID without starting Wi-Fi.
+- The zone sketch also drives the oracle face on an ST7789 display (CS D10, RST D9, DC D8, SCK D13, SI D11). It takes its zone ID from the reply to each reading, and about once a minute calls `GET /api/vessels/zone/{zoneId}` and `GET /api/vessels/{id}/status` for each vessel. Two or more plants with `ATTENTION_NEEDED` show "Urgent", one shows "Needs care", only light or humidity off (or unknown) shows "Doing okay", and all ideal shows "Thriving". Rules and a Serial test mode are described at the top of the sketch. Its `oracle_art.h` is a copy that `blinkingeyes/tools/make_oracle_art.py` regenerates along with the original.
 
 ### Test app
 
