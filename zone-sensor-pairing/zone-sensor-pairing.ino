@@ -33,6 +33,17 @@
 //
 // If USER is empty the board uses normal home Wi-Fi (WPA2-Personal).
 // If USER is set it uses WPA2-Enterprise (PEAP + MsCHAPv2).
+//
+// Oracle face (oracle_face.cpp, ST7789 display on D8-D13) shows how the plants in
+// this zone are doing. The zone ID comes back in the reply to each reading. About
+// once a minute the board lists the zone's vessels and reads each one's care status
+// from the backend, then picks a mood:
+//   Urgent      2 or more plants need attention (soil moisture or temperature out of range)
+//   Needs care  1 plant needs attention
+//   Doing okay  only light or humidity out of range, a status is unknown, or no plants yet
+//   Thriving    every metric of every plant is ideal
+// While the backend cannot be reached the face keeps its last mood.
+// Serial (115200): send 1-4 to force a mood for testing, z to follow the zone again.
 
 #include <ArduinoBLE.h>
 #include <ArduinoJson.h>
@@ -43,11 +54,15 @@
 #include <HTTPClient.h>
 #include <Adafruit_AHTX0.h>
 #include "Adafruit_VEML7700.h"
+#include "oracle_face.h"
 
 const char* DEVICE_TYPE = "zone";
 const char* READINGS_PATH = "/api/zones/update";  // appended to the backend URL
 const unsigned long WIFI_TIMEOUT_MS = 20000;      // give up after 20 seconds
 const unsigned long RETRY_AFTER_MS = 30000;       // pause before retrying saved Wi-Fi
+// How often to ask the backend how the zone's plants are doing. Checked after each
+// reading, so with a longer INTERVAL the check runs once per reading instead.
+const unsigned long HEALTH_CHECK_MS = 60000;
 
 // How often a reading is sent, in seconds. The app can change it over BLE.
 const uint32_t DEFAULT_INTERVAL_S = 5;
@@ -141,6 +156,16 @@ Adafruit_VEML7700 veml = Adafruit_VEML7700();
 bool sensorsReady = false;
 String node_mac_address;
 
+// Zone this sensor is paired to, from the backend's reply to a reading. Sensor task only.
+String zoneId;
+unsigned long lastHealthCheck = 0;
+bool healthChecked = false;
+// Mood picked from the zone's plant statuses, or -1 before the first successful check.
+// Written by the sensor task, read by loop().
+volatile int8_t zoneMood = -1;
+// Mood forced over Serial for testing, or -1 to follow the zone.
+int8_t forcedMood = -1;
+
 String getApiUrl() {
   xSemaphoreTake(apiUrlMutex, portMAX_DELAY);
   String copy = apiBaseUrl;
@@ -174,21 +199,124 @@ String serializeSensorData(const SensorData& data) {
   return requestBody;
 }
 
-void sendPostRequest(const String& target, const SensorData& data) {
+// Posts a reading. Returns the HTTP status (negative on a network error) and puts the
+// response body in reply.
+int sendPostRequest(const String& target, const SensorData& data, String& reply) {
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(5000);
+  int httpResponseCode = HTTPC_ERROR_CONNECTION_REFUSED;
   if (http.begin(client, target)) {
     http.addHeader("Content-Type", "application/json");
     String payload = serializeSensorData(data);
-    int httpResponseCode = http.POST(payload);
+    httpResponseCode = http.POST(payload);
     Serial.println("ResponseCode");
     Serial.println(httpResponseCode);
     if (httpResponseCode < 0){
       Serial.println(HTTPClient::errorToString(httpResponseCode));
+    } else {
+      reply = http.getString();
     }
     http.end();
   }
+  return httpResponseCode;
+}
+
+// Remembers the zone ID from the backend's reply to a reading, e.g. {"zoneId":"...", ...}.
+void updateZoneId(int httpCode, const String& reply) {
+  if (httpCode == HTTP_CODE_OK) {
+    JsonDocument filter;
+    filter["zoneId"] = true;
+    JsonDocument doc;
+    if (deserializeJson(doc, reply, DeserializationOption::Filter(filter))) return;
+    String id = doc["zoneId"] | "";
+    if (id.length() > 0 && id != zoneId) {
+      zoneId = id;
+      healthChecked = false;  // new zone, check it right away
+      Serial.println("Zone ID: " + zoneId);
+    }
+  } else if (httpCode >= 400 && zoneId.length() > 0) {
+    // The backend rejected the reading, e.g. the sensor is no longer paired to a zone
+    zoneId = "";
+    Serial.println("Zone ID cleared");
+  }
+}
+
+// GETs a URL. Returns true on HTTP 200 and puts the body in reply.
+bool httpGet(const String& target, String& reply) {
+  WiFiClient client;
+  HTTPClient http;
+  http.setTimeout(5000);
+  if (!http.begin(client, target)) return false;
+  int code = http.GET();
+  bool ok = code == HTTP_CODE_OK;
+  if (ok) {
+    reply = http.getString();
+  } else {
+    Serial.println("GET " + target + " failed: " + (code < 0 ? HTTPClient::errorToString(code) : String(code)));
+  }
+  http.end();
+  return ok;
+}
+
+bool isOutOfRange(const char* status) {
+  return strcmp(status, "TOO_LOW") == 0 || strcmp(status, "TOO_HIGH") == 0;
+}
+
+// Reads the care status of every vessel in the zone and picks a mood (rules at the top
+// of this file). Returns false if any request failed.
+bool fetchZoneMood(const String& baseUrl, Mood& result) {
+  String body;
+  if (!httpGet(baseUrl + "/api/vessels/zone/" + zoneId, body)) return false;
+
+  JsonDocument listFilter;
+  listFilter[0]["id"] = true;
+  JsonDocument vessels;
+  if (deserializeJson(vessels, body, DeserializationOption::Filter(listFilter))) return false;
+  JsonArray list = vessels.as<JsonArray>();
+
+  JsonDocument statusFilter;
+  statusFilter["overallStatus"] = true;
+  const char* metrics[] = { "moisture", "temperature", "light", "humidity" };
+  for (const char* m : metrics) statusFilter[m]["status"] = true;
+
+  int needAttention = 0;
+  bool minorIssue = list.size() == 0;  // no plants yet: "Doing okay", not "Thriving"
+  for (JsonVariant v : list) {
+    const char* id = v["id"] | "";
+    if (id[0] == '\0') continue;
+    if (!httpGet(baseUrl + "/api/vessels/" + id + "/status", body)) return false;
+
+    JsonDocument status;
+    if (deserializeJson(status, body, DeserializationOption::Filter(statusFilter))) return false;
+    if (strcmp(status["overallStatus"] | "UNKNOWN", "ATTENTION_NEEDED") == 0) {
+      needAttention++;
+      continue;
+    }
+    for (const char* m : metrics) {
+      const char* s = status[m]["status"] | "UNKNOWN";
+      if (strcmp(s, "IDEAL") != 0) minorIssue = true;  // out of range or UNKNOWN
+    }
+  }
+
+  if (needAttention >= 2) result = MOOD_URGENT;
+  else if (needAttention == 1) result = MOOD_UNEASY;
+  else if (minorIssue) result = MOOD_CALM;
+  else result = MOOD_THRIVING;
+
+  Serial.println("Zone health: " + String(list.size()) + " plants, " + String(needAttention) +
+                 " need attention -> " + moodLabel(result));
+  return true;
+}
+
+void checkZoneHealth(const String& baseUrl) {
+  if (zoneId.length() == 0 || baseUrl.length() == 0 || WiFi.status() != WL_CONNECTED) return;
+  if (healthChecked && millis() - lastHealthCheck < HEALTH_CHECK_MS) return;
+  healthChecked = true;
+  lastHealthCheck = millis();
+
+  Mood m;
+  if (fetchZoneMood(baseUrl, m)) zoneMood = m;
 }
 
 void SensorReadTask(void* parameter){
@@ -211,8 +339,11 @@ void SensorReadTask(void* parameter){
       current_data.ambient_temperature = temp.temperature;
       current_data.ambient_humidity = humidity.relative_humidity;
       current_data.lux = veml.readLux();
-      sendPostRequest(baseUrl + READINGS_PATH, current_data);
+      String reply;
+      int code = sendPostRequest(baseUrl + READINGS_PATH, current_data, reply);
+      updateZoneId(code, reply);
     }
+    checkZoneHealth(baseUrl);
     // Wait out the interval one second at a time, so a new interval applies quickly.
     for (uint32_t waited = 0; waited < sendIntervalS; waited++) {
       vTaskDelay(1000 / portTICK_PERIOD_MS);
@@ -436,6 +567,20 @@ void forgetAll() {
   setStatus("idle");
 }
 
+// Testing aid: 1-4 forces a mood, z goes back to following the zone.
+void handleSerialMood() {
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c >= '1' && c < '1' + MOOD_COUNT) {
+      forcedMood = c - '1';
+      Serial.println("Mood forced to " + String(moodLabel((Mood)forcedMood)));
+    } else if (c == 'z') {
+      forcedMood = -1;
+      Serial.println("Mood follows the zone");
+    }
+  }
+}
+
 // When the phone disconnects, start advertising again so it can reconnect.
 void onBleDisconnected(BLEDevice central) {
   Serial.println("Phone disconnected: " + central.address());
@@ -447,6 +592,9 @@ void setup() {
   // Wait up to 3 seconds for the serial monitor, but still run without USB.
   unsigned long start = millis();
   while (!Serial && millis() - start < 3000);
+
+  // "Doing okay" until the first zone health check
+  faceBegin(MOOD_CALM);
 
   apiUrlMutex = xSemaphoreCreateMutex();
   node_mac_address = readMacAddress();
@@ -584,5 +732,10 @@ void loop() {
 
   checkWifi();
   checkNetworkScan();
-  delay(10);
+
+  handleSerialMood();
+  if (forcedMood >= 0) faceSetMood((Mood)forcedMood);
+  else if (zoneMood >= 0) faceSetMood((Mood)zoneMood);
+  faceUpdate();
+  delay(5);
 }
