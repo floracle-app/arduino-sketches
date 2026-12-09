@@ -259,6 +259,12 @@ void SesnorReadTask(void* parameter){
       SensorData current_data;
       current_data.sensor_id = node_mac_address;
       current_data.ss_capread = readSmooth(SOIL_PIN);
+      // DallasTemperature only looks up sensors counted by begin(), so a count of 0
+      // (e.g. a missed search at boot) would report "not found" until reboot. Recount.
+      if (sensors.getDeviceCount() == 0) {
+        sensors.begin();
+        Serial.printf("DS18B20 recount: %u found\n", sensors.getDeviceCount());
+      }
       sensors.requestTemperatures();
       current_data.soil_temperature = sensors.getTempCByIndex(0);
       current_data.moisture_percent = map(current_data.ss_capread, dryVal, wetVal, 0, 100);
@@ -567,6 +573,7 @@ void setup() {
   Serial.println("Advertising as " + deviceName + ", sensorId " + node_mac_address);
 
   sensors.begin();
+  Serial.printf("DS18B20 on GPIO %d: %u found at boot\n", ONEWIRE_PIN, sensors.getDeviceCount());
 
   xTaskCreatePinnedToCore(
     SesnorReadTask,
