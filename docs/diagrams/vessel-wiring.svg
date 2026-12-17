@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="460" viewBox="0 0 800 460" font-family="Helvetica, Arial, sans-serif">
+<rect width="800" height="460" fill="#ffffff"/>
+<text x="40" y="40" font-size="22" text-anchor="start" font-weight="bold" fill="#222">Vessel node wiring</text>
+<text x="40" y="62" font-size="13" text-anchor="start" font-weight="normal" fill="#555">vessel-sensor-pairing.ino · one per plant pot</text>
+<path d="M240,120 H520" fill="none" stroke="#e08a00" stroke-width="3" stroke-linejoin="round"/>
+<path d="M240,150 H520" fill="none" stroke="#222222" stroke-width="3" stroke-linejoin="round"/>
+<path d="M240,180 H520" fill="none" stroke="#d62728" stroke-width="3" stroke-linejoin="round"/>
+<path d="M330,180 V280 H520" fill="none" stroke="#d62728" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="330" cy="180" r="5" fill="#d62728"/>
+<path d="M240,320 H520" fill="none" stroke="#1f6fb4" stroke-width="3" stroke-linejoin="round"/>
+<path d="M240,360 H520" fill="none" stroke="#222222" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="460" cy="280" r="5" fill="#d62728"/>
+<circle cx="460" cy="320" r="5" fill="#1f6fb4"/>
+<polyline points="460,280 460,285.0 468,287.5 452,292.5 468,297.5 452,302.5 468,307.5 452,312.5 460,315.0 460,320" fill="none" stroke="#8a5a00" stroke-width="2.5"/>
+<text x="444" y="305.0" font-size="13" text-anchor="end" font-weight="bold" fill="#8a5a00">4.7 kΩ pull-up</text>
+<rect x="40" y="80" width="200" height="320" rx="10" fill="#00979d" stroke="#006468" stroke-width="2"/>
+<rect x="26" y="218.0" width="16" height="44" rx="3" fill="#b0b7bd" stroke="#6b7278"/>
+<text x="54" y="108" font-size="16" text-anchor="start" font-weight="bold" fill="#fff">Arduino Nano ESP32</text>
+<text x="54" y="126" font-size="12" text-anchor="start" font-weight="normal" fill="#d8f3f4">USB-C power</text>
+<text x="228" y="125" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">A0</text>
+<circle cx="240" cy="120" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="228" y="155" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">GND</text>
+<circle cx="240" cy="150" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="228" y="185" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">3V3</text>
+<circle cx="240" cy="180" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="228" y="325" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">D4</text>
+<circle cx="240" cy="320" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="228" y="365" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">GND</text>
+<circle cx="240" cy="360" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<rect x="520" y="85" width="240" height="120" rx="8" fill="#f4f6f8" stroke="#4a5568" stroke-width="2"/>
+<text x="748" y="109" font-size="15" text-anchor="end" font-weight="bold" fill="#222">Soil moisture sensor</text>
+<text x="748" y="127" font-size="12" text-anchor="end" font-weight="normal" fill="#555">capacitive, analog output</text>
+<text x="532" y="125" font-size="13" text-anchor="start" font-weight="bold" fill="#222">AOUT</text>
+<circle cx="520" cy="120" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="532" y="155" font-size="13" text-anchor="start" font-weight="bold" fill="#222">GND</text>
+<circle cx="520" cy="150" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="532" y="185" font-size="13" text-anchor="start" font-weight="bold" fill="#222">VCC</text>
+<circle cx="520" cy="180" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<rect x="520" y="245" width="240" height="140" rx="8" fill="#f4f6f8" stroke="#4a5568" stroke-width="2"/>
+<text x="748" y="269" font-size="15" text-anchor="end" font-weight="bold" fill="#222">DS18B20 probe</text>
+<text x="748" y="287" font-size="12" text-anchor="end" font-weight="normal" fill="#555">soil temperature, 1-Wire</text>
+<text x="532" y="285" font-size="13" text-anchor="start" font-weight="bold" fill="#222">VDD</text>
+<circle cx="520" cy="280" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="532" y="325" font-size="13" text-anchor="start" font-weight="bold" fill="#222">DATA</text>
+<circle cx="520" cy="320" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="532" y="365" font-size="13" text-anchor="start" font-weight="bold" fill="#222">GND</text>
+<circle cx="520" cy="360" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="380" y="113" font-size="12" text-anchor="middle" font-weight="normal" fill="#e08a00" font-style="italic">soil moisture (analog)</text>
+<text x="360" y="343" font-size="12" text-anchor="middle" font-weight="normal" fill="#1f6fb4" font-style="italic">temperature data</text>
+<text x="40" y="440" font-size="12" text-anchor="start" font-weight="normal" fill="#555">Pins are set at the top of the sketch: SOIL_PIN = A0, ONEWIRE_PIN = D4. Dots mark joined wires.</text>
+</svg>

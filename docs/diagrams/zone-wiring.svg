@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="660" viewBox="0 0 860 660" font-family="Helvetica, Arial, sans-serif">
+<rect width="860" height="660" fill="#ffffff"/>
+<text x="40" y="36" font-size="22" text-anchor="start" font-weight="bold" fill="#222">Zone node wiring</text>
+<text x="40" y="56" font-size="13" text-anchor="start" font-weight="normal" fill="#555">zone-sensor-pairing.ino · one per room or shelf</text>
+<path d="M250,110 H220" fill="none" stroke="#d62728" stroke-width="3" stroke-linejoin="round"/>
+<rect x="178" y="99" width="42" height="22" rx="4" fill="#d62728"/>
+<text x="199" y="115" font-size="13" text-anchor="middle" font-weight="bold" fill="#fff">3V3</text>
+<path d="M250,140 H280" fill="none" stroke="#222222" stroke-width="3" stroke-linejoin="round"/>
+<path d="M280,140 V148 M269,148 H291 M273,153 H287 M277,158 H283" stroke="#222222" stroke-width="2.5"/>
+<path d="M580,100 H550" fill="none" stroke="#d62728" stroke-width="3" stroke-linejoin="round"/>
+<rect x="508" y="89" width="42" height="22" rx="4" fill="#d62728"/>
+<text x="529" y="105" font-size="13" text-anchor="middle" font-weight="bold" fill="#fff">3V3</text>
+<path d="M580,125 H550" fill="none" stroke="#222222" stroke-width="3" stroke-linejoin="round"/>
+<path d="M550,125 V133 M539,133 H561 M543,138 H557 M547,143 H553" stroke="#222222" stroke-width="2.5"/>
+<path d="M580,260 H550" fill="none" stroke="#d62728" stroke-width="3" stroke-linejoin="round"/>
+<rect x="508" y="249" width="42" height="22" rx="4" fill="#d62728"/>
+<text x="529" y="265" font-size="13" text-anchor="middle" font-weight="bold" fill="#fff">3V3</text>
+<path d="M580,285 H550" fill="none" stroke="#222222" stroke-width="3" stroke-linejoin="round"/>
+<path d="M550,285 V293 M539,293 H561 M543,298 H557 M547,303 H553" stroke="#222222" stroke-width="2.5"/>
+<path d="M580,405 H550" fill="none" stroke="#d62728" stroke-width="3" stroke-linejoin="round"/>
+<rect x="508" y="394" width="42" height="22" rx="4" fill="#d62728"/>
+<text x="529" y="410" font-size="13" text-anchor="middle" font-weight="bold" fill="#fff">3V3</text>
+<path d="M580,430 H550" fill="none" stroke="#222222" stroke-width="3" stroke-linejoin="round"/>
+<path d="M550,430 V438 M539,438 H561 M543,443 H557 M547,448 H553" stroke="#222222" stroke-width="2.5"/>
+<path d="M250,210 H380" fill="none" stroke="#1f6fb4" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="380" cy="210" r="5" fill="#1f6fb4"/>
+<path d="M580,155 H380 V340 H580" fill="none" stroke="#1f6fb4" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250,240 H372 a8,8 0 0,1 16,0 H440" fill="none" stroke="#e08a00" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="440" cy="240" r="5" fill="#e08a00"/>
+<path d="M580,180 H440 V315 H580" fill="none" stroke="#e08a00" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250,470 H580" fill="none" stroke="#7b4fc4" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250,495 H580" fill="none" stroke="#d0542a" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250,520 H580" fill="none" stroke="#178a84" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250,545 H580" fill="none" stroke="#6b7280" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250,570 H580" fill="none" stroke="#b8327a" stroke-width="3" stroke-linejoin="round"/>
+<rect x="40" y="70" width="210" height="520" rx="10" fill="#00979d" stroke="#006468" stroke-width="2"/>
+<rect x="26" y="308.0" width="16" height="44" rx="3" fill="#b0b7bd" stroke="#6b7278"/>
+<text x="54" y="98" font-size="16" text-anchor="start" font-weight="bold" fill="#fff">Arduino Nano ESP32</text>
+<text x="54" y="116" font-size="12" text-anchor="start" font-weight="normal" fill="#d8f3f4">USB-C power</text>
+<text x="238" y="115" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">3V3</text>
+<circle cx="250" cy="110" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="238" y="145" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">GND</text>
+<circle cx="250" cy="140" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="238" y="215" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">A4 (SDA)</text>
+<circle cx="250" cy="210" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="238" y="245" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">A5 (SCL)</text>
+<circle cx="250" cy="240" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="238" y="475" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">D13 (SCK)</text>
+<circle cx="250" cy="470" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="238" y="500" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">D11 (SI)</text>
+<circle cx="250" cy="495" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="238" y="525" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">D10 (CS)</text>
+<circle cx="250" cy="520" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="238" y="550" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">D9 (RST)</text>
+<circle cx="250" cy="545" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="238" y="575" font-size="13" text-anchor="end" font-weight="bold" fill="#fff">D8 (DC)</text>
+<circle cx="250" cy="570" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<rect x="580" y="70" width="240" height="130" rx="8" fill="#f4f6f8" stroke="#4a5568" stroke-width="2"/>
+<text x="808" y="94" font-size="15" text-anchor="end" font-weight="bold" fill="#222">AHT20 / AHT10</text>
+<text x="808" y="112" font-size="12" text-anchor="end" font-weight="normal" fill="#555">temperature + humidity, I2C</text>
+<text x="592" y="105" font-size="13" text-anchor="start" font-weight="bold" fill="#222">VIN</text>
+<circle cx="580" cy="100" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="130" font-size="13" text-anchor="start" font-weight="bold" fill="#222">GND</text>
+<circle cx="580" cy="125" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="160" font-size="13" text-anchor="start" font-weight="bold" fill="#222">SDA</text>
+<circle cx="580" cy="155" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="185" font-size="13" text-anchor="start" font-weight="bold" fill="#222">SCL</text>
+<circle cx="580" cy="180" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<rect x="580" y="230" width="240" height="130" rx="8" fill="#f4f6f8" stroke="#4a5568" stroke-width="2"/>
+<text x="808" y="254" font-size="15" text-anchor="end" font-weight="bold" fill="#222">VEML7700</text>
+<text x="808" y="272" font-size="12" text-anchor="end" font-weight="normal" fill="#555">ambient light (lux), I2C</text>
+<text x="592" y="265" font-size="13" text-anchor="start" font-weight="bold" fill="#222">VIN</text>
+<circle cx="580" cy="260" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="290" font-size="13" text-anchor="start" font-weight="bold" fill="#222">GND</text>
+<circle cx="580" cy="285" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="320" font-size="13" text-anchor="start" font-weight="bold" fill="#222">SCL</text>
+<circle cx="580" cy="315" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="345" font-size="13" text-anchor="start" font-weight="bold" fill="#222">SDA</text>
+<circle cx="580" cy="340" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<rect x="580" y="380" width="240" height="210" rx="8" fill="#f4f6f8" stroke="#4a5568" stroke-width="2"/>
+<text x="808" y="404" font-size="15" text-anchor="end" font-weight="bold" fill="#222">ST7789 display</text>
+<text x="808" y="422" font-size="12" text-anchor="end" font-weight="normal" fill="#555">280×240 oracle face, SPI</text>
+<text x="592" y="410" font-size="13" text-anchor="start" font-weight="bold" fill="#222">VIN</text>
+<circle cx="580" cy="405" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="435" font-size="13" text-anchor="start" font-weight="bold" fill="#222">GND</text>
+<circle cx="580" cy="430" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="475" font-size="13" text-anchor="start" font-weight="bold" fill="#222">SCK</text>
+<circle cx="580" cy="470" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="500" font-size="13" text-anchor="start" font-weight="bold" fill="#222">SI</text>
+<circle cx="580" cy="495" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="525" font-size="13" text-anchor="start" font-weight="bold" fill="#222">CS</text>
+<circle cx="580" cy="520" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="550" font-size="13" text-anchor="start" font-weight="bold" fill="#222">RST</text>
+<circle cx="580" cy="545" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="592" y="575" font-size="13" text-anchor="start" font-weight="bold" fill="#222">DC</text>
+<circle cx="580" cy="570" r="4" fill="#f5d76e" stroke="#7a6a1f"/>
+<text x="310" y="203" font-size="12" text-anchor="middle" font-weight="normal" fill="#1f6fb4" font-style="italic">I2C data</text>
+<text x="310" y="258" font-size="12" text-anchor="middle" font-weight="normal" fill="#e08a00" font-style="italic">I2C clock</text>
+<text x="415" y="462" font-size="12" text-anchor="middle" font-weight="normal" fill="#7b4fc4" font-style="italic">SPI to display</text>
+<text x="40" y="625" font-size="12" text-anchor="start" font-weight="normal" fill="#555">Every red 3V3 tag connects to the board's 3V3 pin and every ground symbol to GND. I2C uses the board's default pins.</text>
+<text x="40" y="643" font-size="12" text-anchor="start" font-weight="normal" fill="#555">Display pins are set in oracle_face.cpp. Dots mark joined wires; the bridge on the clock wire means it crosses without connecting.</text>
+</svg>

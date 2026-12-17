@@ -1,113 +1,178 @@
-# Arduino Sketches (Floracle)
+# Floracle: Arduino Sensor Nodes
 
-ESP32 sketches that read soil and ambient sensors and POST readings to the Floracle backend, a BLE Wi-Fi setup sketch with a test phone app, plus Python helper scripts and SQL for the database. The backend API is not in this repo.
+Firmware and tools for the hardware side of **Floracle**, a plant care system. Small ESP32 boards sit with the plants, measure soil and room conditions, and send readings over Wi-Fi to the Floracle backend. A phone app sets each board up over Bluetooth, so no Wi-Fi password is ever written into the code.
 
-## Layout
+There are two kinds of sensor node:
 
-Final sketches are `vessel-sensor-pairing/` (soil node) and `zone-sensor-pairing/` (ambient node with the oracle face display). The other sketches are earlier standalone versions or hardware tests.
+| Node | Sketch | Placement | Measures |
+|---|---|---|---|
+| **Vessel** | [`vessel-sensor-pairing/`](vessel-sensor-pairing/vessel-sensor-pairing.ino) | One per plant pot | Soil moisture and soil temperature |
+| **Zone** | [`zone-sensor-pairing/`](zone-sensor-pairing/zone-sensor-pairing.ino) | One per room or shelf | Air temperature, humidity and light. Shows an animated "oracle" face for how the zone's plants are doing |
 
-| Folder | Purpose |
-|---|---|
-| `vessel-sensor-pairing/` | **Final** soil node with BLE Wi-Fi setup built in (advertises as `Floracle-Vessel-XXXX`). Settings persist in flash |
-| `zone-sensor-pairing/` | **Final** ambient node with BLE Wi-Fi setup and the oracle face display (advertises as `Floracle-Zone-XXXX`). Settings persist in flash |
-| `moisture-temp/` | Soil node: Adafruit seesaw I2C moisture + DS18B20 temperature (standard ESP32 DevKit pins) |
-| `moisture-temp-seesaw/` | Soil node variant: seesaw sensor only, no DS18B20 |
-| `zone-data/` | Ambient node: AHT10/AHT20 temperature and humidity + VEML7700 light (lux) |
-| `bluetooth/` | Arduino Nano ESP32 sketch that receives Wi-Fi credentials over BLE |
-| `bluetooth-app/` | Expo (React Native) test app that sends Wi-Fi credentials to the `bluetooth/` sketch |
-| `scripts/` | Seeds plant data from Open Plantbook into the backend |
-| `simulators/` | Fake sensor nodes for testing the backend without hardware |
-| `sql/` | Postgres schema and zip-code seed data |
-| `docs/` | Arduino Nano ESP32 full pinout |
-| `archive/` | Early prototypes and hardware tests, kept for reference: `environment-data/` (analog soil moisture), `sensor-setup/` and `farmingdale-login-test/` (WPA2-Enterprise school Wi-Fi tests), `onewire-pin-scan/` (finds which Nano ESP32 pin a DS18B20 is on) |
+These two sketches are the final project. Everything else in the repo supports them (test tools, simulators, database schema) or is an earlier prototype kept in [`archive/`](archive/).
 
-## Wi-Fi secrets for sketches
+## Contents
 
-Sketches that connect to Wi-Fi include a gitignored `arduino_secrets.h`. Copy `arduino_secrets.h.example` from the repo root into the sketch folder and fill in your values (`port`, `ssid`, `password`, `url`). WPA2-Enterprise sketches also need `username`.
+- [System overview](#system-overview)
+- [Hardware](#hardware)
+- [Wiring diagrams](#wiring-diagrams)
+- [How a node works](#how-a-node-works)
+- [Bluetooth setup protocol](#bluetooth-setup-protocol)
+- [Data sent to the backend](#data-sent-to-the-backend)
+- [Building and uploading](#building-and-uploading)
+- [Testing without hardware](#testing-without-hardware)
+- [Repository layout](#repository-layout)
 
-## Sensor payloads
+## System overview
 
-Soil nodes (`moisture-temp`, `moisture-temp-seesaw`):
+```mermaid
+flowchart LR
+    app["Phone app"]
+    vessel["Vessel node<br/>soil moisture + temperature"]
+    zone["Zone node<br/>temperature, humidity, light<br/>+ oracle face display"]
+    api["Floracle backend API<br/>(not in this repo)"]
+    db[("Supabase Postgres<br/>schema in sql/")]
+    sims["simulators/"]
+    seed["scripts/main.py<br/>Open Plantbook data"]
 
-```json
-{"sensorId": "AA:BB:CC:DD:EE:FF", "soilTemperature": 21.4, "rawMoisture": 612, "moisturePercent": 41}
+    app -- "Bluetooth: Wi-Fi login,<br/>backend URL, settings" --> vessel
+    app -- "Bluetooth: Wi-Fi login,<br/>backend URL, settings" --> zone
+    vessel -- "POST /api/vessels/update" --> api
+    zone -- "POST /api/zones/update" --> api
+    api -- "plant care status<br/>for the oracle face" --> zone
+    api --> db
+    sims -. "fake readings" .-> api
+    seed -. "plant care ranges" .-> api
 ```
 
-Ambient node (`zone-data`):
+1. A new board advertises itself over Bluetooth Low Energy (BLE) as `Floracle-Vessel-XXXX` or `Floracle-Zone-XXXX`.
+2. The phone app connects and sends the Wi-Fi name and password, the backend URL and the reading interval. The board saves them to flash, so it reconnects on its own after a power cut.
+3. The board then takes a reading every few seconds (5 by default) and POSTs it as JSON. It identifies itself by its MAC address, so the backend knows which pot or room each reading belongs to.
+4. About once a minute the zone node asks the backend how each plant in its zone is doing, and changes the oracle face's mood to match.
+
+## Hardware
+
+Both nodes use an **Arduino Nano ESP32** (board `arduino:esp32:nano_nora`), which has Wi-Fi and Bluetooth built in. Everything runs from the board's 3.3 V supply over USB-C.
+
+| Node | Part | Connection | Purpose |
+|---|---|---|---|
+| Vessel | Capacitive soil moisture sensor | Analog, A0 | Soil moisture, turned into a percentage using a dry/wet calibration |
+| Vessel | DS18B20 waterproof temperature probe | 1-Wire, D4 | Soil temperature |
+| Vessel | 4.7 kΩ resistor | D4 to 3V3 | Pull-up that the 1-Wire bus needs |
+| Zone | AHT20 (or AHT10) | I2C, A4/A5 | Air temperature and humidity |
+| Zone | VEML7700 | I2C, A4/A5 | Light level in lux |
+| Zone | Adafruit 1.69" 280×240 ST7789 display | SPI, D8 to D13 | Oracle face |
+
+## Wiring diagrams
+
+### Vessel node
+
+![Vessel node wiring: soil moisture sensor on A0, DS18B20 on D4 with a 4.7 kΩ pull-up to 3V3](docs/diagrams/vessel-wiring.svg)
+
+The moisture sensor and the temperature probe share the board's 3V3 and GND. The DS18B20's data line needs a 4.7 kΩ resistor to 3V3, because the 1-Wire bus is only ever pulled low by the devices on it.
+
+### Zone node
+
+![Zone node wiring: AHT20 and VEML7700 on I2C (A4, A5), ST7789 display on SPI (D8 to D13)](docs/diagrams/zone-wiring.svg)
+
+The two I2C sensors share the same two wires (SDA and SCL). The board tells them apart by their fixed I2C addresses. The display uses SPI: CS on D10, RST on D9, DC on D8, SCK on D13 and SI on D11. These pins are set at the top of [`oracle_face.cpp`](zone-sensor-pairing/oracle_face.cpp).
+
+A full Nano ESP32 pinout is in [`docs/nanoesp32-full-pinout.pdf`](docs/nanoesp32-full-pinout.pdf).
+
+## How a node works
+
+Each sketch has a detailed comment at the top explaining it. In short:
+
+- **Sensor reading** runs in its own FreeRTOS task, so a slow sensor never blocks Bluetooth or Wi-Fi. Soil readings are averaged over several samples to smooth out noise.
+- **Soil calibration (vessel):** a capacitive sensor gives a raw number that is higher when dry. The app measures it in dry and wet soil and sends both values (defaults `2650` dry and `925` wet). The board turns each reading into `moisturePercent` with those values. While the phone is connected the board streams the live raw reading, so the user can watch it during calibration.
+- **Settings in flash:** Wi-Fi details, backend URL, interval, calibration and the pause setting survive a reboot (ESP32 `Preferences`). Wi-Fi details are only saved after a successful connection. If Wi-Fi drops, the board retries every 30 seconds.
+- **School and work Wi-Fi:** if the app sends a username, the board connects with WPA2-Enterprise (PEAP + MsCHAPv2) instead of a normal password network.
+- **Oracle face (zone):** the backend's reply to each reading includes the zone ID. About once a minute the board fetches the zone's vessels (`GET /api/vessels/zone/{zoneId}`) and each one's care status (`GET /api/vessels/{id}/status`), then picks a mood:
+
+  | Mood | When |
+  |---|---|
+  | Thriving | Every metric of every plant is ideal |
+  | Doing okay | Only light or humidity is off, a status is unknown, or there are no plants yet |
+  | Needs care | One plant needs attention (soil moisture or temperature out of range) |
+  | Urgent | Two or more plants need attention |
+
+  If the backend can't be reached the face keeps its last mood. For testing, send `1` to `4` over Serial (115200 baud) to force a mood, and `z` to go back to the real one.
+
+## Bluetooth setup protocol
+
+Both nodes advertise one BLE service, `6f1a0001-5d0c-4c1e-9a52-3c6f1b7a0001`. Each setting is a characteristic whose UUID differs only in the first block (`6f1a00XX-...`). Apps scan by service UUID and tell the node types apart by the name prefix.
+
+| Characteristic | UUID | Direction | Value |
+|---|---|---|---|
+| SSID | `6f1a0002` | app to board | Wi-Fi network name |
+| PASS | `6f1a0003` | app to board | Wi-Fi password |
+| COMMAND | `6f1a0004` | app to board | `1` connect, `2` disconnect, `3` forget all settings, `4` scan for Wi-Fi networks |
+| STATUS | `6f1a0005` | board to app (notify) | `idle`, `connecting`, `connected <ip>` or `failed: <reason>` |
+| USER | `6f1a0006` | app to board | Username, only for WPA2-Enterprise |
+| DEVICE_ID | `6f1a0007` | board to app | MAC address, the same value sent as `sensorId` |
+| DEVICE_TYPE | `6f1a0008` | board to app | `vessel` or `zone` |
+| API_URL | `6f1a0009` | both | Backend base URL, e.g. `http://192.168.1.20:8080`. Must start with `http://` or `https://` |
+| INTERVAL | `6f1a000a` | both | Seconds between readings, `5` to `3600` (default `5`) |
+| CALIBRATION | `6f1a000b` | both | Vessel only. `dry,wet` raw readings, e.g. `2650,925`. Dry must be at least 200 above wet |
+| RAW_SOIL | `6f1a000c` | board to app | Vessel only. Live raw soil reading, about twice a second |
+| READINGS | `6f1a000d` | both | `1` sends readings, `0` pauses them (default `1`) |
+| NETWORKS | `6f1a000e` | board to app | Wi-Fi scan results: a state line (`scanning`, `done` or `failed`), then one `<rssi>,<security>,<name>` line per network, strongest first |
+
+Settings the board can read back (API_URL, INTERVAL, CALIBRATION, READINGS) show what it actually accepted. Invalid values are ignored.
+
+## Data sent to the backend
+
+Each reading is one JSON POST to the backend URL plus the node's path. `sensorId` is the board's MAC address.
+
+Vessel, `POST /api/vessels/update`:
+
+```json
+{"sensorId": "AA:BB:CC:DD:EE:FF", "soilTemperature": 21.4, "rawMoisture": 1610, "moisturePercent": 60}
+```
+
+Zone, `POST /api/zones/update`:
 
 ```json
 {"sensorId": "AA:BB:CC:DD:EE:FF", "ambientTemperature": 24.8, "ambientHumidity": 51.2, "lux": 8300.5}
 ```
 
-`sensorId` is the board's MAC address. Each sketch builds its JSON in `serializeSensorData`.
+## Building and uploading
 
-## Bluetooth Wi-Fi setup
+1. In the Arduino IDE, install the **Arduino ESP32 Boards** package and select **Arduino Nano ESP32**.
+2. Install these libraries from the Library Manager: ArduinoBLE, ArduinoJson, OneWire, DallasTemperature (vessel), Adafruit AHTX0, Adafruit VEML7700, Adafruit ST7735 and ST7789, Adafruit GFX (zone).
+3. Open `vessel-sensor-pairing.ino` or `zone-sensor-pairing.ino` and upload. No secrets file is needed, since everything is set from the app.
+4. Open the Serial Monitor at 115200 baud to watch the board connect and send readings.
 
-`bluetooth/bluetooth.ino` (board `arduino:esp32:nano_nora`) advertises as `NanoESP32`. A phone writes the SSID, password and an optional username (WPA2-Enterprise) over BLE, then sends a connect command. The board joins Wi-Fi and reports progress through a notifying status characteristic.
+## Testing without hardware
 
-| Characteristic | UUID | Direction | Value |
-|---|---|---|---|
-| SSID | `6f1a0002-5d0c-4c1e-9a52-3c6f1b7a0001` | app to board | Network name |
-| PASS | `6f1a0003-...` | app to board | Password |
-| USER | `6f1a0006-...` | app to board | Username, enterprise only |
-| COMMAND | `6f1a0004-...` | app to board | `1` connect, `2` disconnect |
-| STATUS | `6f1a0005-...` | board to app | `idle`, `connecting`, `connected <ip>`, or a failure message |
+The `simulators/` scripts act like sensor nodes, so the backend can be tested without a board:
 
-Keep the UUIDs in `bluetooth.ino` and `bluetooth-app/src/ble.ts` in sync.
-
-The WPA2-Enterprise path is untested on a real school network.
-
-### Pairing sketches (`vessel-sensor-pairing/`, `zone-sensor-pairing/`)
-
-These use the same service and characteristics as above, plus three more. They also read their sensors and POST readings once Wi-Fi and the backend URL are set.
-
-| Characteristic | UUID | Direction | Value |
-|---|---|---|---|
-| COMMAND | `6f1a0004-...` | app to board | `1` connect, `2` disconnect, `3` forget saved Wi-Fi and URL |
-| DEVICE_ID | `6f1a0007-...` | board to app | MAC address, the same value sent as `sensorId` |
-| DEVICE_TYPE | `6f1a0008-...` | board to app | `vessel` or `zone` |
-| API_URL | `6f1a0009-...` | both | Backend base URL, e.g. `http://192.168.1.20:8080`. Must start with `http://` or `https://`; a trailing slash is removed. Read it back to confirm what the board accepted |
-| INTERVAL | `6f1a000a-...` | both | Seconds between readings as text, `5` to `3600` (default `5`). Out-of-range or non-numeric values are ignored. Read it back to confirm. Saved to flash, and erased by command `3` |
-
-- The wait between readings is checked every second, so a new INTERVAL takes effect within about a second. The actual period is the interval plus the time a reading takes (about a second for the vessel sketch).
-- The board POSTs to the base URL plus `/api/vessels/update` (vessel) or `/api/zones/update` (zone).
-- Wi-Fi settings are saved only after a successful connection. The URL is saved when written. The board rejoins Wi-Fi on boot and, if that fails, retries every 30 seconds.
-- Scan by service UUID and tell the types apart by the advertised name prefix (`Floracle-Vessel-` or `Floracle-Zone-`).
-- These sketches need no `arduino_secrets.h`. They are written for the Nano ESP32 (`arduino:esp32:nano_nora`) like `bluetooth/`. The vessel sketch's pins are defined at the top of the file (`SOIL_PIN` for the analog moisture sensor, `ONEWIRE_PIN` = `D4` for the DS18B20); the zone sketch reads an AHT10/AHT20 and a VEML7700 over I2C.
-- `esp_read_mac` gives the sensor ID without starting Wi-Fi.
-- The zone sketch also drives the oracle face on an ST7789 display (CS D10, RST D9, DC D8, SCK D13, SI D11). It takes its zone ID from the reply to each reading, and about once a minute calls `GET /api/vessels/zone/{zoneId}` and `GET /api/vessels/{id}/status` for each vessel. Two or more plants with `ATTENTION_NEEDED` show "Urgent", one shows "Needs care", only light or humidity off (or unknown) shows "Doing okay", and all ideal shows "Thriving". Rules and a Serial test mode are described at the top of the sketch. Its `oracle_art.h` holds the face art generated from `The_Oracle.png`.
-
-### Test app
-
-`bluetooth-app/` uses `react-native-ble-plx`, which needs a dev build (Expo Go will not work) and a real phone, since emulators have no Bluetooth.
+| Script | What it does |
+|---|---|
+| `vessel_sim.py`, `zone_sim.py` | Send one fake vessel or zone reading. Set the `url` inside `post()` first. Needs `requests` |
+| `sensor_load_tester.py` | Sends 20 readings (half vessel, half zone), 4 at a time, and reports success rate, throughput and latency. Standard library only |
 
 ```
-cd bluetooth-app
-npm install
-npm run android
+python simulators/sensor_load_tester.py http://localhost:8080
 ```
 
-## Simulator scripts
-
-`simulators/vessel_sim.py` mimics a soil node and `simulators/zone_sim.py` mimics an ambient node. Each sends one POST using `requests`, so you can test the backend without hardware.
-
-Both scripts hardcode a placeholder `url` inside `post()`. Replace it with your endpoint before running (the soil and ambient nodes post to different routes; check the backend). Each script picks a random `sensorId` from a short list of fake MAC addresses.
+`scripts/main.py` fills the backend with plant care ranges. It fetches a plant from the Open Plantbook API and POSTs `{plantId, commonName, soilHumidityMax, soilHumidityMin}` to `<api>/plant/add`. It reads the Plantbook token as `SECRET` from a `.env` file, needs `requests` and `python-dotenv`, and saves the full record to `output.csv`. Run it from `scripts/`:
 
 ```
-pip install requests
-python simulators/vessel_sim.py
-python simulators/zone_sim.py
-```
-
-A successful (HTTP 200) response is printed; otherwise the status code is printed. Both scripts call `post()` once, so wrap the call in a loop to send repeated readings.
-
-If you change a payload in a sketch's `serializeSensorData`, update the matching simulator.
-
-## Plant seeding script
-
-`scripts/main.py` fetches a plant from the Open Plantbook API and POSTs `{plantId, commonName, soilHumidityMax, soilHumidityMin}` to `<api>/plant/add`. It reads the Plantbook token as `SECRET` from a `.env` file and needs `requests` and `python-dotenv`. It also writes the full Plantbook record to `output.csv`. Run it from the `scripts/` directory:
-
-```
-python main.py "chlorophytum comosum"                                # fetch and print only
+python main.py "chlorophytum comosum"                                    # fetch and print only
 python main.py "chlorophytum comosum" --post --api http://localhost:8080
 ```
+
+## Repository layout
+
+| Folder | Purpose |
+|---|---|
+| `vessel-sensor-pairing/` | **Final** vessel (soil) node sketch |
+| `zone-sensor-pairing/` | **Final** zone (ambient) node sketch, with the oracle face (`oracle_face.cpp`, art in `oracle_art.h`) |
+| `bluetooth/`, `bluetooth-app/` | First BLE Wi-Fi setup sketch and the Expo (React Native) test app used to develop the setup protocol. The app needs a dev build on a real phone, since emulators have no Bluetooth |
+| `moisture-temp/`, `moisture-temp-seesaw/`, `zone-data/` | Earlier standalone sensor sketches with Wi-Fi details set in `arduino_secrets.h` (see [`arduino_secrets.h.example`](arduino_secrets.h.example)) instead of over Bluetooth |
+| `simulators/` | Fake sensor nodes and a load tester for the backend |
+| `scripts/` | Plant data seeding script |
+| `sql/` | Database schema and zip-code seed data |
+| `docs/` | Wiring diagrams and the Nano ESP32 pinout |
+| `archive/` | Prototypes and hardware tests: `environment-data/` (first analog moisture sketch), `sensor-setup/` and `farmingdale-login-test/` (school Wi-Fi tests), `onewire-pin-scan/` (finds which pin a DS18B20 is on) |
