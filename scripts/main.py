@@ -1,65 +1,74 @@
-import os
-from dotenv import load_dotenv
-import requests
-import json 
+"""Fetch a plant from Open Plantbook and optionally add it to the Floracle backend.
+
+Usage:
+    python main.py ["scientific name"] [--post] [--api URL]
+
+Reads the Open Plantbook token as SECRET from a .env file. Writes the full
+Plantbook record to output.csv.
+"""
+
+import argparse
 import csv
-load_dotenv()
+import os
 
-key = os.getenv("SECRET")
-header = {"Authorization": f"Token {key}"}
+import requests
+from dotenv import load_dotenv
 
-plant = "chlorophytum comosum"
-#plant = "chlorophytum comosum"
-#plant = "saintpaulia ionantha"
-
-url = f"https://open.plantbook.io/api/v1/plant/detail/{plant}"
-
-response = requests.get(url, headers=header)
-print(response)
-data = response.json()
-
-#print(type(data))
-
-with open('output.csv', 'w', newline='', encoding='utf-8') as csv_file:
-    # Assume the first item's keys represent the column headers
-    headers = data.keys()
-    
-    # Initialize the DictWriter
-    writer = csv.DictWriter(csv_file, fieldnames=headers)
-    
-    # Write the header and rows
-    writer.writeheader()
-
-for key,val in data.items():
-    print(f"{key}: {val}")
+PLANTBOOK_URL = "https://open.plantbook.io/api/v1/plant/detail/{}"
+DEFAULT_API = "http://localhost:8080"
 
 
-plant_name = [names['name'] for names in data["common_names"] if names['language_code'] == 'en'] 
-
-plant_name = plant_name[0] if len(plant_name) > 0 else "n/a"
-
-#print(plant_name)
-plant = {
-    "plantId": data["pid"],
-    "commonName": plant_name,
-    "soilHumidityMax": data['max_soil_moist'],
-    "soilHumidityMin": data['min_soil_moist']
-
-}
-
-def postPlant(plant):
-    url = 'http://localhost:8080/plant/add'
-    #url = 'https://floracle-api.bewimsical.com/plant/add'
-    payload = plant
+def fetch_plant(name, token):
+    response = requests.get(
+        PLANTBOOK_URL.format(name), headers={"Authorization": f"Token {token}"}
+    )
+    response.raise_for_status()
+    return response.json()
 
 
-    # Send the request
-    response = requests.post(url, json=payload)
+def write_csv(data, path="output.csv"):
+    with open(path, "w", newline="", encoding="utf-8") as csv_file:
+        writer = csv.DictWriter(csv_file, fieldnames=data.keys())
+        writer.writeheader()
+        writer.writerow(data)
 
-    # Parse response
+
+def to_backend_plant(data):
+    english = [n["name"] for n in data["common_names"] if n["language_code"] == "en"]
+    return {
+        "plantId": data["pid"],
+        "commonName": english[0] if english else "n/a",
+        "soilHumidityMax": data["max_soil_moist"],
+        "soilHumidityMin": data["min_soil_moist"],
+    }
+
+
+def post_plant(plant, api):
+    response = requests.post(f"{api}/plant/add", json=plant)
     if response.status_code == 200:
         print(response.json())
     else:
         print(f"Failed with status: {response.status_code}")
 
-#postPlant(plant)
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("plant", nargs="?", default="chlorophytum comosum")
+    parser.add_argument("--post", action="store_true", help="POST the plant to the backend")
+    parser.add_argument("--api", default=DEFAULT_API, help=f"backend base URL (default {DEFAULT_API})")
+    args = parser.parse_args()
+
+    load_dotenv()
+    data = fetch_plant(args.plant, os.getenv("SECRET"))
+    for key, val in data.items():
+        print(f"{key}: {val}")
+    write_csv(data)
+
+    plant = to_backend_plant(data)
+    print(plant)
+    if args.post:
+        post_plant(plant, args.api)
+
+
+if __name__ == "__main__":
+    main()
