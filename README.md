@@ -3,7 +3,7 @@
 
 <p align="center">
 <a href="https://github.com/floracle-app/floracle-">Mobile app repo</a> ·
-<a href="https://github.com/floracle-app/floracle-api">API repo</a> ·
+<a href="https://github.com/floracle-app/floracle-api">API repo</a> 
 </p>
 
 > CSC 490 Senior Project · Team: Darianne Ramos, Kathleen (Katie) Wims, Sahil Kamal, Muhammad Munim
