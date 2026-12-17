@@ -1,3 +1,15 @@
+<h1 align="center">Floracle</h1>
+<p align="center"><b>Read your plant's mind.</b><br>An IoT-powered app that monitors plant health and predicts what your plants need.</p>
+
+<p align="center">
+<a href="https://github.com/floracle-app/floracle-">Mobile app repo</a> ·
+<a href="https://github.com/floracle-app/floracle-api">API repo</a> ·
+</p>
+
+> CSC 490 Senior Project · Team: Darianne Ramos, Kathleen (Katie) Wims, Sahil Kamal, Muhammad Munim
+
+
+
 # Floracle: Arduino Sensor Nodes
 
 Firmware and tools for the hardware side of **Floracle**, a plant care system. Small ESP32 boards sit with the plants, measure soil and room conditions, and send readings over Wi-Fi to the Floracle backend. A phone app sets each board up over Bluetooth, so no Wi-Fi password is ever written into the code.
