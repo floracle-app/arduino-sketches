@@ -234,7 +234,6 @@ void sendPostRequest(const String& target, const SensorData& data) {
   if (http.begin(client, target)) {
     http.addHeader("Content-Type", "application/json");
     String payload = serializeSensorData(data);
-    Serial.printf("POST %s (board IP %s)\n", target.c_str(), WiFi.localIP().toString().c_str());
     int httpResponseCode = http.POST(payload);
     Serial.println("ResponseCode");
     Serial.println(httpResponseCode);

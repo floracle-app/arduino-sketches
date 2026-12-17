@@ -21,3 +21,7 @@ Icon
 arduino_secrets.h
 .env
 !.env.example
+
+# Python
+__pycache__/
+scripts/output.csv

@@ -1,8 +1,7 @@
 // Animated oracle face on the Adafruit 1.69" 280x240 ST7789 display.
 // Wiring: CS -> D10, RST -> D9, DC -> D8, SCK -> D13, SI -> D11.
 //
-// Adapted from blinkingeyes/blinkingeyes.ino. The art in oracle_art.h is a copy of
-// blinkingeyes/oracle_art.h; tools/make_oracle_art.py writes both.
+// The art in oracle_art.h is generated from The_Oracle.png. Do not edit it by hand.
 
 #pragma once
 #include <stdint.h>
